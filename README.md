@@ -11,4 +11,4 @@ npm run dev
 
 ## 部署
 
-Cloudflare Workers Builds 监听 `main`，将游戏发布到 `ghost-bus-game` Worker。构建命令为 `npm run build`，部署命令为 `npx cf deploy --prebuilt`。
+Cloudflare Pages 从 GitHub 的 `main` 分支自动部署。构建命令为 `npm run build`，输出目录是 `dist`。
