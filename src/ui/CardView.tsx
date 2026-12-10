@@ -1,0 +1,60 @@
+import { useId } from 'react'
+import { CARD_LABELS, CARDS } from '../data/cards'
+import { GHOSTS } from '../data/ghosts'
+import type { CardId, CardKind } from '../engine/types'
+
+const CARD_STYLE: Record<CardKind, string> = {
+  ACTION: 'action',
+  SUPERNATURAL: 'supernatural',
+  GOLD_ITEM: 'gold',
+  CORRUPTION: 'corruption',
+}
+
+interface CardProps {
+  id: CardId
+  onClick?: () => void
+  restriction?: string | null
+  ready?: boolean
+  count?: number
+  label?: string
+}
+
+export function CardView({ id, onClick, restriction, ready = false, count, label }: CardProps) {
+  const card = CARDS[id]
+  const details = useId()
+  const style = CARD_STYLE[card.kind]
+  const classes = `card card--${style}${restriction ? ' card--locked' : ''}${ready ? ' card--ready' : ''}`
+  const content = (
+    <>
+      <span className="card__header">
+        <span className="card__cost" aria-label={card.cost === null ? '不可打出' : `${card.cost} 行动点`}>{card.cost ?? '—'}</span>
+        <span className="card__type">{CARD_LABELS[card.kind]}</span>
+        {count !== undefined && <span className="card__count">×{count}</span>}
+      </span>
+      <span className="card__art" aria-hidden="true"><i /></span>
+      <span className="card__content" id={details}>
+        <strong className="card__name">{card.name}</strong>
+        <span className="card__description">{card.description}</span>
+        <span className="card__tags">
+          {card.revival && <span className="card__revival">{GHOSTS[card.revival.id].name} +{card.revival.amount}%</span>}
+          {card.trait && <span>{card.trait === 'retain' ? '保留' : '消耗'}</span>}
+        </span>
+      </span>
+      {restriction && <span className="card__restriction">{restriction}</span>}
+    </>
+  )
+  return onClick ? (
+    <button
+      type="button"
+      className={classes}
+      data-card-id={id}
+      aria-label={label ?? `打出${card.name}`}
+      aria-describedby={details}
+      aria-disabled={!!restriction}
+      title={restriction ?? undefined}
+      onClick={() => { if (!restriction) onClick() }}
+    >
+      {content}
+    </button>
+  ) : <article className={classes} data-card-id={id}>{content}</article>
+}
