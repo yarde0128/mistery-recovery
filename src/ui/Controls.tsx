@@ -2,13 +2,18 @@ import { useEffect, useId, useRef } from 'react'
 import type { ReactNode } from 'react'
 
 export function Meter({
-  label, value, max, tone = 'health',
+  label, value, max, tone = 'health', forecast, flash,
 }: {
   label: string
   value: number
   max: number
   tone?: 'health' | 'revival' | 'danger' | 'suppression' | 'ready'
+  forecast?: number
+  flash?: number
 }) {
+  const percent = (amount: number) => max > 0 ? Math.min(100, Math.max(0, amount / max * 100)) : 0
+  const current = percent(value)
+  const predicted = forecast === undefined ? current : percent(forecast)
   return (
     <div
       className={`meter meter--${tone}`}
@@ -18,7 +23,15 @@ export function Meter({
       aria-valuemax={max}
       aria-valuenow={value}
     >
-      <span style={{ width: `${max > 0 ? Math.min(100, Math.max(0, value / max * 100)) : 0}%` }} />
+      <span style={{ width: `${current}%` }} />
+      {predicted > current && (
+        <i
+          className={`meter__forecast${predicted >= 75 ? ' meter__forecast--danger' : ''}`}
+          style={{ left: `${current}%`, width: `${predicted - current}%` }}
+          aria-hidden="true"
+        />
+      )}
+      {!!flash && <i className="meter__flash" key={flash} style={{ width: `${current}%` }} aria-hidden="true" />}
     </div>
   )
 }

@@ -23,7 +23,7 @@ export function SupplyView({ state, dispatch }: { state: RunState; dispatch: (ac
       </div>
       <div className="supply-grid">
         <section className="panel service-panel">
-          <div className="panel-heading"><span className="mini-mark">补</span><h2>补给服务</h2></div>
+          <div className="panel-heading"><span className="mini-mark">补</span><h2>补给服务</h2>{!cache && <span className="service-choice-note">休整二选一</span>}</div>
           {cache ? (
             <div className="service-row">
               <Glyph name="coin" />
@@ -34,8 +34,13 @@ export function SupplyView({ state, dispatch }: { state: RunState; dispatch: (ac
             <>
               <div className="service-row">
                 <Glyph name="cross" />
-                <div><h3>医疗休整</h3><p>恢复 {SUPPLY_RULES.restHp} HP，所有复苏 −{SUPPLY_RULES.restRevival}%。</p></div>
-                <button className="button button--outline" type="button" disabled={supply.used.includes('rest')} onClick={() => dispatch({ type: 'useSupply', service: 'rest' })}>{supply.used.includes('rest') ? '已休整' : '免费休整'}</button>
+                <div><h3>包扎休整</h3><p>恢复 {SUPPLY_RULES.bandageHp} HP。</p></div>
+                <button className="button button--outline" type="button" aria-label="包扎休整" disabled={supply.restChoice !== null} onClick={() => dispatch({ type: 'useSupply', service: 'bandage' })}>{supply.restChoice === 'bandage' ? '已选' : '包扎'}</button>
+              </div>
+              <div className="service-row">
+                <Glyph name="eye" />
+                <div><h3>压制镇定</h3><p>所有厉鬼复苏 −{SUPPLY_RULES.stabilizeRevival}%。</p></div>
+                <button className="button button--outline" type="button" aria-label="压制镇定" disabled={supply.restChoice !== null} onClick={() => dispatch({ type: 'useSupply', service: 'stabilize' })}>{supply.restChoice === 'stabilize' ? '已选' : '镇定'}</button>
               </div>
               <div className="service-row">
                 <Glyph name="seal" />

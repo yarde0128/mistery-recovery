@@ -17,9 +17,10 @@ interface CardProps {
   ready?: boolean
   count?: number
   label?: string
+  shortcut?: number
 }
 
-export function CardView({ id, onClick, restriction, ready = false, count, label }: CardProps) {
+export function CardView({ id, onClick, restriction, ready = false, count, label, shortcut }: CardProps) {
   const card = CARDS[id]
   const details = useId()
   const style = CARD_STYLE[card.kind]
@@ -30,6 +31,7 @@ export function CardView({ id, onClick, restriction, ready = false, count, label
         <span className="card__cost" aria-label={card.cost === null ? '不可打出' : `${card.cost} 行动点`}>{card.cost ?? '—'}</span>
         <span className="card__type">{CARD_LABELS[card.kind]}</span>
         {count !== undefined && <span className="card__count">×{count}</span>}
+        {shortcut !== undefined && <kbd className="card__shortcut" aria-hidden="true">{shortcut}</kbd>}
       </span>
       <span className="card__art" aria-hidden="true"><i /></span>
       <span className="card__content" id={details}>
@@ -46,15 +48,16 @@ export function CardView({ id, onClick, restriction, ready = false, count, label
   return onClick ? (
     <button
       type="button"
-      className={classes}
+      className="card-button"
       data-card-id={id}
       aria-label={label ?? `打出${card.name}`}
       aria-describedby={details}
       aria-disabled={!!restriction}
+      aria-keyshortcuts={restriction ? undefined : shortcut?.toString()}
       title={restriction ?? undefined}
       onClick={() => { if (!restriction) onClick() }}
     >
-      {content}
+      <span className={classes}>{content}</span>
     </button>
   ) : <article className={classes} data-card-id={id}>{content}</article>
 }

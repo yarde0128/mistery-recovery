@@ -7,8 +7,11 @@ export const EVENTS: Record<EventId, EventDefinition> = {
     description: '门缝里探出一只湿透的信封。封皮上没有地址，收件人却是你的名字。投递口里传来指关节叩击木板的声音。',
     choices: [
       {
-        id: 'deliver', title: '完成送信', description: '获得 14 黄金，所有厉鬼复苏 −12%。',
-        effects: [{ type: 'earnGold', amount: 14 }, { type: 'revivalRun', amount: -12 }],
+        id: 'deliver', title: '完成送信', description: '获得 12 黄金，所有厉鬼复苏 −6%，承受 4 点肉体伤害。',
+        effects: [
+          { type: 'earnGold', amount: 12 }, { type: 'revivalRun', amount: -6 },
+          { type: 'damageRun', amount: 4 },
+        ],
       },
       {
         id: 'tear', title: '撕掉封信', description: '获得 24 黄金，复苏各 +8%，牌组加入 1 张灵异侵蚀。',
@@ -39,7 +42,7 @@ export const EVENTS: Record<EventId, EventDefinition> = {
 
 export const SUPPLY_RULES = {
   cacheGold: 12,
-  restHp: 16,
-  restRevival: 12,
+  bandageHp: 12,
+  stabilizeRevival: 10,
   purgePrice: 6,
 }

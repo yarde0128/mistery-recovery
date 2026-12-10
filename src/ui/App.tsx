@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { CARD_LABELS, CARDS } from '../data/cards'
 import { EVENTS } from '../data/events'
+import { BALANCE_RELIEF, BALANCE_THRESHOLD, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD } from '../data/ghosts'
 import { MAP_DEPTH } from '../engine/map'
 import { seedFromText } from '../engine/rng'
 import { applyRunCommand, createRun, getActiveNode } from '../engine/run'
@@ -11,6 +12,7 @@ import { CardView } from './CardView'
 import { Glyph, Modal } from './Controls'
 import type { GlyphName } from './Controls'
 import { EventModal, RewardModal } from './EventModal'
+import { hasOpenDialog, shortcutKey } from './keyboard'
 import { MapRoute, MapView } from './MapView'
 import { EndingView, SupplyView } from './RunViews'
 
@@ -36,7 +38,7 @@ function Header({ state, openPanel }: { state: RunState | null; openPanel: (pane
           {state ? (
             <button type="button" className="nav-active" onClick={() => openPanel('route')}><Glyph name="route" /> 路线</button>
           ) : <span className="nav-active" aria-current="page"><Glyph name="route" /> 出勤</span>}
-          <button type="button" onClick={() => openPanel('deck')}><Glyph name="book" /> {state ? '牌组' : '牌库'}</button>
+          <button type="button" aria-keyshortcuts={state ? 'D' : undefined} title={state ? '牌组（D）' : undefined} onClick={() => openPanel('deck')}><Glyph name="book" /> {state ? '牌组' : '牌库'}</button>
           <button type="button" onClick={() => openPanel('rules')}><Glyph name="eye" /> 规则</button>
         </nav>
         <div className="site-status"><i aria-hidden="true" />{tier}</div>
@@ -117,8 +119,9 @@ function RulesModal({ onClose }: { onClose: () => void }) {
       <dl className="manual">
         <div><dt>回合与手牌</dt><dd>每回合开始抽 5 张牌，行动点恢复为 3。未用手牌通常进入弃牌堆，保留牌留在手中。</dd></div>
         <div><dt>压制与关押</dt><dd>厉鬼没有血条。压制满格后，厉鬼跳过常规袭击。此时花 1 AP 打出黄金裹尸袋，以结束战斗。</dd></div>
-        <div><dt>防御顺序</dt><dd>鬼域层数足够时整次偏移。否则先结算常规防御，红鬼烛再抵消剩余袭击，替死娃娃可替你承受致命伤。鬼域回合末衰减 1 层。</dd></div>
-        <div><dt>厉鬼复苏</dt><dd>复苏跨战斗保留。任一厉鬼达到 100% 即失败。双鬼回合末差值不超过 15% 时各减 8%，差值达到 35% 时较高者加 6%。</dd></div>
+        <div><dt>防御顺序</dt><dd>鬼域优先偏移袭击，随后是红鬼烛、常规防御和替死娃娃。红鬼烛挡下袭击时保留常规防御。鬼域回合末衰减 1 层。</dd></div>
+        <div><dt>厉鬼复苏</dt><dd>复苏跨战斗保留。任一厉鬼达到 100% 即失败。双鬼差值不超过 {BALANCE_THRESHOLD}% 时各减 {BALANCE_RELIEF}%，差值达到 {IMBALANCE_THRESHOLD}% 时较高者加 {IMBALANCE_PENALTY}%。</dd></div>
+        <div><dt>快捷键</dt><dd>1–9 出牌，E 或空格结束回合，D 打开或关闭牌组，L 折叠或展开日志，Esc 关闭弹窗。</dd></div>
       </dl>
     </Modal>
   )
@@ -127,10 +130,30 @@ function RulesModal({ onClose }: { onClose: () => void }) {
 export function App() {
   const [state, setState] = useState<RunState | null>(null)
   const [panel, setPanel] = useState<Panel | null>(null)
+  const [dismissedChoice, setDismissedChoice] = useState<string | null>(null)
   const node = state && getActiveNode(state)
+  const hasRun = state !== null
+  const choice = state && (state.phase === 'event' || state.phase === 'reward')
+    ? `${state.phase}:${state.activeNodeId}`
+    : null
+  const choiceHidden = choice !== null && choice === dismissedChoice
+  const dismissChoice = () => setDismissedChoice(choice)
+  const reopenChoice = () => setDismissedChoice(null)
+
+  useEffect(() => {
+    if (!hasRun) return
+    function handleDeckShortcut(event: KeyboardEvent) {
+      if (shortcutKey(event) !== 'd' || (panel !== 'deck' && hasOpenDialog())) return
+      event.preventDefault()
+      setPanel(panel === 'deck' ? null : 'deck')
+    }
+    window.addEventListener('keydown', handleDeckShortcut)
+    return () => window.removeEventListener('keydown', handleDeckShortcut)
+  }, [hasRun, panel])
 
   function start(seed: number) {
     setPanel(null)
+    setDismissedChoice(null)
     setState(createRun(seed))
   }
 
@@ -159,20 +182,26 @@ export function App() {
       key={state.battle.seed} state={state.battle} node={node || undefined}
       onPlay={instanceId => dispatch({ type: 'battleAction', action: { type: 'playCard', instanceId } })}
       onEnd={() => dispatch({ type: 'battleAction', action: { type: 'endTurn' } })}
+      onReopenReward={choiceHidden ? reopenChoice : undefined}
     />
   } else {
-    view = <MapView state={state} onEnter={enter} />
+    view = <MapView state={state} onEnter={enter} onReopenEvent={choiceHidden ? reopenChoice : undefined} />
   }
 
   return (
     <>
       <Header state={state} openPanel={setPanel} />
       {view}
-      {state?.phase === 'event' && node?.kind === 'event' && (
-        <EventModal event={EVENTS[node.event]} onChoose={id => dispatch({ type: 'chooseEvent', id })} />
+      {!choiceHidden && state?.phase === 'event' && node?.kind === 'event' && (
+        <EventModal event={EVENTS[node.event]} onChoose={id => dispatch({ type: 'chooseEvent', id })} onClose={dismissChoice} />
       )}
-      {state?.phase === 'reward' && (
-        <RewardModal cards={state.rewards} message={state.lastMessage} onChoose={id => dispatch({ type: 'chooseReward', id })} />
+      {!choiceHidden && state?.phase === 'reward' && (
+        <RewardModal
+          cards={state.rewards} message={state.lastMessage}
+          onChoose={id => dispatch({ type: 'chooseReward', id })}
+          onSkip={() => dispatch({ type: 'skipReward' })}
+          onClose={dismissChoice}
+        />
       )}
       {panel === 'deck' && <DeckModal deck={state?.deck} onClose={close} />}
       {panel === 'rules' && <RulesModal onClose={close} />}

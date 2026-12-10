@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { CARDS, STARTER_DECK } from '../src/data/cards'
 import { ActionQueue, MAX_ACTIONS_PER_QUEUE, MAX_TRIGGER_DEPTH } from '../src/engine/actions'
-import { applyBattleAction, createBattle, getPlayRestriction } from '../src/engine/battle'
+import { applyBattleAction, createBattle, getPlayRestriction, previewIncomingIntent } from '../src/engine/battle'
 import { availableNodes, generateMap } from '../src/engine/map'
 import { randomFloat, seedFromText, shuffle } from '../src/engine/rng'
 import { applyRunCommand, createRun } from '../src/engine/run'
-import type { BattleAction, BattleState, CardId, GhostState, RunCommand } from '../src/engine/types'
+import type { BattleAction, BattleState, CardId, GhostState, RunCommand, RunState } from '../src/engine/types'
 
 function duel(deck: readonly CardId[], enemy: BattleState['enemy']['id'] = 'knock', ghosts?: GhostState[], hp?: number) {
   return createBattle({ deck, seed: 2026, enemy, ghosts, hp })
@@ -23,6 +23,22 @@ function end(state: BattleState) {
 
 function hasLog(state: BattleState, text: string) {
   return state.battleLog.some(line => line.includes(text))
+}
+
+const SCHOOL_MOVES = [
+  'bullet', 'evacuate', 'end', 'bullet', 'observe', 'sneak', 'end',
+  'bullet', 'bullet', 'end', 'bullet', 'bag',
+] as const
+
+function fight(run: RunState, moves: readonly (CardId | 'end')[]): RunState {
+  return moves.reduce((state, move) => {
+    if (move === 'end') return applyRunCommand(state, { type: 'battleAction', action: { type: 'endTurn' } })
+    const battle = state.battle
+    const card = battle?.hand.find(entry => entry.id === move)
+    if (!battle || !card) throw new Error(`回放无法打出 ${move}`)
+    expect(getPlayRestriction(battle, card)).toBeNull()
+    return applyRunCommand(state, { type: 'battleAction', action: { type: 'playCard', instanceId: card.instanceId } })
+  }, run)
 }
 
 describe('确定性与动作队列', () => {
@@ -104,6 +120,7 @@ describe('核心战斗', () => {
     expect(state.turn).toBe(1)
     expect(state.player.ap).toBe(3)
     expect(state.hand).toHaveLength(5)
+    expect(state.player.hp).toBe(40)
     expect(state.drawPile).toHaveLength(STARTER_DECK.length - 5)
     const prepared = applyBattleAction(state, { type: 'changeDomain', delta: 2 })
     const next = end(prepared)
@@ -119,17 +136,17 @@ describe('核心战斗', () => {
     let state = duel(['gaze', 'gaze', 'sneak', 'breathe', 'bullet'])
     state = play(play(play(state, 'gaze'), 'gaze'), 'sneak')
     expect(state.plays.conspicuous).toBe(2)
-    expect(state.player.hp).toBe(52)
+    expect(state.player.hp).toBe(40)
     expect(hasLog(state, '触发规律「敲门声律」')).toBe(false)
     state = play(play(state, 'breathe'), 'bullet')
-    expect(state.player.hp).toBe(51)
+    expect(state.player.hp).toBe(37)
     expect(state.battleLog.filter(line => line.includes('触发规律「敲门声律」'))).toHaveLength(1)
   })
 
   it('第三张牌的袭击会被已有的鬼域偏移', () => {
     let state = duel(['stack', 'bullet', 'gaze', 'bag'])
     state = play(play(play(state, 'stack'), 'gaze'), 'bullet')
-    expect(state.player.hp).toBe(52)
+    expect(state.player.hp).toBe(40)
     expect(hasLog(state, '触发规律「敲门声律」')).toBe(true)
     expect(hasLog(state, '鬼域偏移')).toBe(true)
     expect(state.enemy.rules.every(rule => rule.revealed)).toBe(false)
@@ -138,39 +155,47 @@ describe('核心战斗', () => {
   it('第三张牌的袭击会消耗一层红鬼烛', () => {
     let state = duel(['candle', 'gaze', 'bullet', 'bag'])
     state = play(play(play(state, 'candle'), 'gaze'), 'bullet')
-    expect(state.player.hp).toBe(52)
+    expect(state.player.hp).toBe(40)
     expect(state.player.candle).toBe(1)
     expect(hasLog(state, '烛火庇护：抵消')).toBe(true)
   })
 
-  it('先扣除常规防御，再用鬼烛挡下剩余伤害', () => {
+  it('鬼烛优先抵消整次袭击，仅消耗一层并保留常规防御', () => {
     let state = duel(['candle', 'sneak'])
     state = play(play(state, 'candle'), 'sneak')
     state = applyBattleAction(state, { type: 'attack', level: 2, damage: 5, source: '第一袭击' })
-    expect(state.player.block).toBe(1)
-    expect(state.player.candle).toBe(2)
-    state = applyBattleAction(state, { type: 'attack', level: 2, damage: 5, source: '第二袭击' })
-    expect(state.player.block).toBe(0)
+    expect(state.player.block).toBe(6)
     expect(state.player.candle).toBe(1)
-    expect(state.player.hp).toBe(52)
+    expect(state.player.hp).toBe(40)
+    expect(hasLog(state, '常规防御抵消')).toBe(false)
   })
 
   it('在弃牌之前检查空手，触发并揭示落单孤立', () => {
     const state = end(play(duel(['bullet']), 'bullet'))
     expect(hasLog(state, '触发规律「落单孤立」')).toBe(true)
     expect(state.enemy.rules.find(rule => rule.id === 'empty-hand')?.revealed).toBe(true)
-    expect(state.player.hp).toBe(41)
+    expect(state.player.hp).toBe(25)
   })
 
-  it('卡牌额外抽牌会生成侵蚀，开局及回合开始抽牌不会生成', () => {
-    let state = duel(STARTER_DECK, 'infant')
+  it('额外抽牌生成侵蚀并使复苏最高的厉鬼加 4%，回合抽牌不触发', () => {
+    let state = duel(STARTER_DECK, 'infant', [{ id: 'eye', revival: 24 }, { id: 'shadow', revival: 33 }])
     expect(state.generatedCorruptions).toBe(0)
     state = applyBattleAction(state, { type: 'draw', count: 1, extra: true })
     expect(state.generatedCorruptions).toBe(1)
     expect(state.discardPile.filter(card => card.id === 'corruption')).toHaveLength(1)
     expect(state.enemy.rules[0]?.revealed).toBe(true)
+    expect(state.player.ghosts.map(ghost => ghost.revival)).toEqual([24, 37])
     expect(hasLog(state, '哭声扩散')).toBe(true)
     expect(end(state).generatedCorruptions).toBe(1)
+  })
+
+  it('哭声扩散达到 100% 时即刻败北，生成的侵蚀仍归入弃牌堆', () => {
+    const state = duel(STARTER_DECK, 'infant', [{ id: 'eye', revival: 96 }, { id: 'shadow', revival: 96 }])
+    const next = applyBattleAction(state, { type: 'draw', count: 1, extra: true })
+    expect(next.player.ghosts.map(ghost => ghost.revival)).toEqual([100, 96])
+    expect(next.defeat).toBe('revival')
+    expect(next.discardPile.map(card => card.id)).toContain('corruption')
+    expect(next.generatedCorruptions).toBe(1)
   })
 
   it('抽牌不能在原牌结算中重新抽到该牌', () => {
@@ -190,9 +215,9 @@ describe('核心战斗', () => {
     expect(next.exhaustPile.map(card => card.id)).toEqual(['corruption'])
   })
 
-  it('鬼差在单鬼时回退压制 6 点，双鬼时不回退', () => {
+  it('未死机的鬼差在单鬼时回退压制 10 点，双鬼时不回退', () => {
     const single = end(applyBattleAction(duel(['bag'], 'warden'), { type: 'suppress', amount: 23 }))
-    expect(single.enemy.suppression).toBe(17)
+    expect(single.enemy.suppression).toBe(13)
     expect(hasLog(single, '数量压制')).toBe(true)
     const dual = duel(['bag'], 'warden', [{ id: 'eye', revival: 0 }, { id: 'shadow', revival: 0 }])
     const next = end(applyBattleAction(dual, { type: 'suppress', amount: 23 }))
@@ -200,13 +225,46 @@ describe('核心战斗', () => {
     expect(hasLog(next, '触发规律「数量压制」')).toBe(false)
   })
 
+  it('鬼差满压制后即使单鬼且没抽到裹尸袋也不会回退', () => {
+    const state = duel(['sneak'], 'warden')
+    const stunned = applyBattleAction(state, { type: 'suppress', amount: 60 })
+    const next = end(stunned)
+    expect(next.enemy.suppression).toBe(60)
+    expect(next.player.hp).toBe(40)
+    expect(hasLog(next, '触发规律「数量压制」')).toBe(false)
+    expect(hasLog(next, '常规袭击取消')).toBe(true)
+  })
+
+  it.each([
+    [{}, { damage: 9, blocked: 0, defense: null }],
+    [{ domainLevel: 1, candle: 2, block: 5 }, { damage: 0, blocked: 0, defense: 'domain' }],
+    [{ candle: 2, block: 5 }, { damage: 0, blocked: 0, defense: 'candle' }],
+    [{ block: 5 }, { damage: 4, blocked: 5, defense: null }],
+    [{ block: 10 }, { damage: 0, blocked: 9, defense: null }],
+    [{ hp: 5, puppet: 1 }, { damage: 0, blocked: 0, defense: 'puppet' }],
+  ])('准确预判当前意图的净伤害并保持原状态（%j）', (player, expected) => {
+    const state = duel(['bag'], 'infant')
+    const prepared = { ...state, player: { ...state.player, ...player } }
+    const snapshot = structuredClone(prepared)
+    expect(previewIncomingIntent(prepared)).toEqual(expected)
+    expect(prepared).toEqual(snapshot)
+    const settled = applyBattleAction(prepared, { type: 'enemyIntent' })
+    expect(Math.max(0, prepared.player.hp - settled.player.hp)).toBe(expected.damage)
+    expect(prepared.player.block - settled.player.block).toBe(expected.blocked)
+  })
+
+  it('预判死机时跳过常规袭击', () => {
+    const state = applyBattleAction(duel(['bag'], 'warden'), { type: 'suppress', amount: 60 })
+    expect(previewIncomingIntent(state)).toEqual({ damage: 0, blocked: 0, defense: 'stunned' })
+  })
+
   it('压制满时跳过常规袭击，黄金裹尸袋跨回合保留并完成关押', () => {
     let state = duel(['bag', 'bullet'])
     expect(getPlayRestriction(state, state.hand.find(card => card.id === 'bag')!)).toContain('压制未满')
     expect(play(state, 'bag').status).toBe('active')
-    state = applyBattleAction(state, { type: 'suppress', amount: 24 })
+    state = applyBattleAction(state, { type: 'suppress', amount: 30 })
     state = end(state)
-    expect(state.player.hp).toBe(52)
+    expect(state.player.hp).toBe(40)
     expect(state.hand.filter(card => card.id === 'bag')).toHaveLength(1)
     expect(hasLog(state, '常规袭击取消')).toBe(true)
     expect(play(state, 'bag').status).toBe('won')
@@ -218,16 +276,16 @@ describe('核心战斗', () => {
     expect(after.player.ap).toBe(0)
     after = play(after, 'bullet')
     expect(after.hand).toHaveLength(1)
-    expect(after.enemy.suppression).toBe(21)
+    expect(after.enemy.suppression).toBe(18)
     expect(hasLog(after, '行动点不足')).toBe(true)
     expect(state.player.ap).toBe(3)
   })
 
   it.each([
-    [30, 15, 22, 7, '灵异互制'],
+    [30, 15, 24, 9, '灵异互制'],
     [6, 4, 0, 0, '灵异互制'],
-    [45, 10, 51, 10, '拼图失衡'],
-    [10, 45, 10, 51, '拼图失衡'],
+    [45, 10, 53, 10, '拼图失衡'],
+    [10, 45, 10, 53, '拼图失衡'],
     [40, 16, 40, 16, null],
   ])('按双鬼差值精确计算回合末互制与失衡（%s / %s）', (eye, shadow, nextEye, nextShadow, log) => {
     const next = end(duel(['bag'], 'warden', [{ id: 'eye', revival: eye }, { id: 'shadow', revival: shadow }]))
@@ -243,7 +301,7 @@ describe('核心战斗', () => {
   })
 
   it('复苏达到 100% 时立即失败，停止该牌的压制和后续回合', () => {
-    const state = duel(['gaze', 'bag'], 'knock', [{ id: 'eye', revival: 92 }])
+    const state = duel(['gaze', 'bag'], 'knock', [{ id: 'eye', revival: 89 }])
     const next = play(state, 'gaze')
     expect(next.player.ghosts[0]?.revival).toBe(100)
     expect(next.enemy.suppression).toBe(0)
@@ -253,7 +311,7 @@ describe('核心战斗', () => {
   })
 
   it('拼图失衡也可立即触发复苏死亡', () => {
-    const state = duel(['bag'], 'warden', [{ id: 'eye', revival: 94 }, { id: 'shadow', revival: 1 }])
+    const state = duel(['bag'], 'warden', [{ id: 'eye', revival: 92 }, { id: 'shadow', revival: 1 }])
     const next = end(state)
     expect(next.defeat).toBe('revival')
     expect(next.turn).toBe(1)
@@ -304,11 +362,12 @@ describe('整局推进', () => {
     expect(next.phase).toBe('battle')
     expect(next.battle?.turn).toBe(1)
     expect(applyRunCommand(next, { type: 'chooseReward', id: 'cleaver' })).toStrictEqual(next)
+    expect(applyRunCommand(next, { type: 'skipReward' })).toStrictEqual(next)
     expect(start.phase).toBe('map')
   })
 
   it('撕信获得侵蚀，整备站购牌、休整和移除各自准确结算', () => {
-    let state = { ...createRun(42), completed: ['school'], hp: 30 }
+    let state = { ...createRun(42), completed: ['school'], hp: 24 }
     state = applyRunCommand(state, { type: 'enterNode', id: 'post' })
     state = applyRunCommand(state, { type: 'chooseEvent', id: 'tear' })
     expect(state.gold).toBe(32)
@@ -323,11 +382,43 @@ describe('整局推进', () => {
     expect(state.gold).toBe(32 - offer.price)
     state = applyRunCommand(state, { type: 'useSupply', service: 'purge' })
     expect(state.deck).not.toContain('corruption')
-    state = applyRunCommand(state, { type: 'useSupply', service: 'rest' })
-    expect(state.hp).toBe(46)
-    expect(state.ghosts[0]?.revival).toBe(0)
+    state = applyRunCommand(state, { type: 'useSupply', service: 'bandage' })
+    expect(state.hp).toBe(36)
+    expect(state.ghosts[0]?.revival).toBe(8)
+    expect(applyRunCommand(state, { type: 'useSupply', service: 'stabilize' })).toStrictEqual(state)
+    expect(applyRunCommand(state, { type: 'useSupply', service: 'bandage' })).toStrictEqual(state)
     expect(state.gold).toBe(26 - offer.price)
     expect(applyRunCommand(state, { type: 'leaveSupply' }).completed.at(-1)).toBe('station')
+  })
+
+  it('压制镇定降低双鬼复苏，之后不能包扎', () => {
+    const start = {
+      ...createRun(42), completed: ['school', 'post', 'shadow', 'nursery'], hp: 24,
+      ghosts: [{ id: 'eye', revival: 14 }, { id: 'shadow', revival: 6 }] satisfies GhostState[],
+    }
+    const supply = applyRunCommand(start, { type: 'enterNode', id: 'station' })
+    const next = applyRunCommand(supply, { type: 'useSupply', service: 'stabilize' })
+    expect(next.hp).toBe(24)
+    expect(next.ghosts.map(ghost => ghost.revival)).toEqual([4, 0])
+    expect(next.supply?.restChoice).toBe('stabilize')
+    expect(applyRunCommand(next, { type: 'useSupply', service: 'bandage' })).toStrictEqual(next)
+  })
+
+  it('送信奖励 12 黄金、减 6% 复苏并扣除 4 HP，致命时立即结束', () => {
+    const start = { ...createRun(42), completed: ['school'], ghosts: [{ id: 'eye', revival: 17 }] satisfies GhostState[] }
+    const deliver = (hp: number) => {
+      const event = applyRunCommand({ ...start, hp }, { type: 'enterNode', id: 'post' })
+      return applyRunCommand(event, { type: 'chooseEvent', id: 'deliver' })
+    }
+    const next = deliver(10)
+    expect(next.hp).toBe(6)
+    expect(next.gold).toBe(20)
+    expect(next.ghosts[0]?.revival).toBe(11)
+    expect(next.completed).toEqual(['school', 'post'])
+    const lost = deliver(4)
+    expect(lost.hp).toBe(0)
+    expect(lost.ending).toEqual({ won: false, reason: 'injury' })
+    expect(lost.completed).toEqual(['school'])
   })
 
   it('总部先期补给可领取一次黄金，驾驭事件加入第二只厉鬼和三张牌', () => {
@@ -344,52 +435,58 @@ describe('整局推进', () => {
     expect(availableNodes(state)).toEqual(['nursery'])
   })
 
-  it('用正常操作完整关押三个遭遇，保留跨战斗资源并通关六层', () => {
-    let state = createRun(82126)
+  it('可跳过战后卡牌，保留黄金和原牌组并解锁下一层', () => {
+    const start = applyRunCommand(createRun(2026), { type: 'enterNode', id: 'school' })
+    const reward = fight(start, SCHOOL_MOVES)
+    expect(reward.phase).toBe('reward')
+    const next = applyRunCommand(reward, { type: 'skipReward' })
+    expect(next.phase).toBe('map')
+    expect(next.deck).toEqual(STARTER_DECK)
+    expect(next.gold).toBe(reward.gold)
+    expect(next.completed).toEqual(['school'])
+    expect(next.rewards).toEqual([])
+    expect(availableNodes(next)).toEqual(['post', 'cache'])
+  })
+
+  it('以 v1.1 数值完整关押三个遭遇，通关六层', () => {
+    let state = createRun(2026)
     const act = (action: RunCommand) => { state = applyRunCommand(state, action) }
     const enter = (id: string) => act({ type: 'enterNode', id })
-    const encounter = (moves: readonly (CardId | 'end')[]) => {
-      for (const move of moves) {
-        if (move === 'end') {
-          act({ type: 'battleAction', action: { type: 'endTurn' } })
-          continue
-        }
-        const battle = state.battle
-        const card = battle?.hand.find(entry => entry.id === move)
-        if (!battle || !card) throw new Error(`回放无法打出 ${move}`)
-        expect(getPlayRestriction(battle, card)).toBeNull()
-        act({ type: 'battleAction', action: { type: 'playCard', instanceId: card.instanceId } })
-      }
-    }
     const reward = (id: CardId) => {
       expect(state.phase).toBe('reward')
       expect(new Set(state.rewards).size).toBe(3)
+      expect(state.rewards).toContain(id)
       act({ type: 'chooseReward', id })
     }
 
     enter('school')
-    encounter(['stack', 'end', 'bullet', 'breathe', 'bullet', 'end', 'breathe', 'sneak', 'bag'])
-    expect(state.ghosts[0]?.revival).toBe(10)
-    reward('stack')
+    state = fight(state, SCHOOL_MOVES)
+    expect(state.hp).toBe(24)
+    reward('puppet')
     enter('post')
     act({ type: 'chooseEvent', id: 'deliver' })
+    expect(state.hp).toBe(20)
     enter('shadow')
     act({ type: 'chooseEvent', id: 'take-shadow' })
     enter('nursery')
     expect(state.battle?.player.ghosts).toEqual([{ id: 'eye', revival: 0 }, { id: 'shadow', revival: 12 }])
-    encounter(['bullet', 'breathe', 'stack', 'erode', 'end', 'bullet', 'end', 'breathe', 'bag'])
-    reward('headless')
+    state = fight(state, ['gaze', 'headless', 'gaze', 'end', 'bullet', 'bullet', 'balance', 'end', 'end', 'puppet', 'bag'])
+    expect(state.hp).toBe(11)
+    reward('stack')
     enter('station')
-    act({ type: 'useSupply', service: 'rest' })
+    act({ type: 'useSupply', service: 'bandage' })
+    act({ type: 'buyCard', id: 'bullet' })
     act({ type: 'leaveSupply' })
     enter('gate')
-    encounter(['evacuate', 'bullet', 'breathe', 'erode', 'gaze', 'end', 'headless', 'gaze', 'end', 'bag'])
+    state = fight(state, [
+      'erode', 'puppet', 'end', 'bullet', 'bullet', 'bullet', 'end', 'gaze',
+      'headless', 'stack', 'end', 'balance', 'end', 'end', 'bag',
+    ])
     expect(state.completed).toEqual(['school', 'post', 'shadow', 'nursery', 'station', 'gate'])
     expect(state.ending).toEqual({ won: true })
-    expect(state.hp).toBe(48)
-    expect(state.gold).toBe(90)
+    expect(state.hp).toBe(10)
+    expect(state.gold).toBe(78)
   })
-
 })
 
 describe('随机合法 Bot 压测', () => {
@@ -433,8 +530,8 @@ describe('随机合法 Bot 压测', () => {
       if (state.status === 'won') wins += 1
       else losses += 1
     }
-    expect(wins).toBeGreaterThan(0)
-    expect(losses).toBeGreaterThan(0)
+    expect(wins / 1000).toBeGreaterThanOrEqual(.15)
+    expect(wins / 1000).toBeLessThanOrEqual(.40)
     expect(turns).toBeGreaterThanOrEqual(500)
     console.info(`压测：1000 场 / ${turns} 回合 / ${actions} 动作 / ${wins} 胜 ${losses} 负`)
   }, 30_000)

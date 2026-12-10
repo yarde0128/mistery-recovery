@@ -4,13 +4,16 @@ import {
   BALANCE_RELIEF, BALANCE_THRESHOLD, GHOSTS, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD,
 } from '../data/ghosts'
 import { ActionQueue, MAX_ACTIONS_PER_QUEUE, MAX_TRIGGER_DEPTH } from './actions'
+import { isStunned } from './battle-state'
 import { battleInterceptors } from './interceptors'
 import { shuffle } from './rng'
 import type { BattleAction, BattleState, CardId, CardInstance, EnemyId, GhostState, Intent } from './types'
 
 export const AP_PER_TURN = 3
 export const DRAW_PER_TURN = 5
-export const STARTING_MAX_HP = 52
+export const STARTING_MAX_HP = 40
+
+export { isStunned } from './battle-state'
 
 interface BattleSetup {
   seed: number
@@ -39,10 +42,6 @@ function instantiate(state: BattleState, id: CardId): CardInstance {
   const instanceId = `${state.seed.toString(36)}:${state.nextCardNumber}`
   state.nextCardNumber += 1
   return { id, instanceId }
-}
-
-export function isStunned(state: Readonly<BattleState>): boolean {
-  return state.enemy.suppression >= state.enemy.maxSuppression
 }
 
 export function getIntent(state: Readonly<BattleState>): Intent {
@@ -224,14 +223,8 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
       if (card?.id !== 'corruption') return
       state.hand.splice(cardIndex, 1)
       state.exhaustPile.push(card)
-      const highest = state.player.ghosts.reduce<GhostState | undefined>(
-        (best, ghost) => !best || ghost.revival > best.revival ? ghost : best, undefined,
-      )
       state.battleLog.push('手中的「灵异侵蚀」发作，随后消耗。')
-      if (highest) {
-        return [{ type: 'changeRevival', changes: [{ id: highest.id, delta: 6 }], source: '灵异侵蚀' }]
-      }
-      return
+      return [{ type: 'increaseHighestRevival', amount: 6, source: '灵异侵蚀' }]
     }
     case 'addCorruption':
       state.discardPile.push(instantiate(state, 'corruption'))
@@ -245,6 +238,17 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
     case 'changeRevival':
       applyRevival(state, action)
       return
+    case 'increaseHighestRevival': {
+      const highest = state.player.ghosts.reduce<GhostState | undefined>(
+        (best, ghost) => !best || ghost.revival > best.revival ? ghost : best, undefined,
+      )
+      if (highest) {
+        return [{
+          type: 'changeRevival', changes: [{ id: highest.id, delta: action.amount }], source: action.source,
+        }]
+      }
+      return
+    }
     case 'balanceGhosts':
       return balanceGhosts(state, false)
     case 'equalizeGhosts':
@@ -353,4 +357,25 @@ export function applyBattleAction(previous: BattleState, action: BattleAction): 
   const next = copyBattle(previous)
   settle(next, action)
   return next
+}
+
+interface IncomingIntentPreview {
+  damage: number
+  blocked: number
+  defense: 'inactive' | 'stunned' | 'domain' | 'candle' | 'puppet' | null
+}
+
+export function previewIncomingIntent(state: BattleState): IncomingIntentPreview {
+  if (state.status !== 'active') return { damage: 0, blocked: 0, defense: 'inactive' }
+  if (isStunned(state)) return { damage: 0, blocked: 0, defense: 'stunned' }
+
+  const before = state.player
+  const { player: after } = applyBattleAction(state, { type: 'enemyIntent' })
+  const blocked = before.block - after.block
+  if (after.candle < before.candle) return { damage: 0, blocked, defense: 'candle' }
+  if (after.puppet < before.puppet) {
+    return { damage: Math.max(0, before.hp - after.hp), blocked, defense: 'puppet' }
+  }
+  if (blocked === 0 && after.hp === before.hp) return { damage: 0, blocked, defense: 'domain' }
+  return { damage: getIntent(state).damage - blocked, blocked, defense: null }
 }

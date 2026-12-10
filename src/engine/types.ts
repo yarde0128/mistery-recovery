@@ -76,6 +76,7 @@ export type BattleAction =
   | { type: 'addCorruption' }
   | { type: 'discardHand' }
   | { type: 'changeRevival'; changes: readonly { id: GhostId; delta: number }[]; source: string }
+  | { type: 'increaseHighestRevival'; amount: number; source: string }
   | { type: 'balanceGhosts' }
   | { type: 'equalizeGhosts' }
   | { type: 'changeBlock'; delta: number }
@@ -158,6 +159,7 @@ export interface RunMap {
 
 export type RunEffect =
   | { type: 'healRun'; amount: number }
+  | { type: 'damageRun'; amount: number }
   | { type: 'revivalRun'; amount: number }
   | { type: 'earnGold'; amount: number }
   | { type: 'addCard'; id: CardId }
@@ -177,20 +179,24 @@ export interface EventDefinition {
   choices: readonly EventChoice[]
 }
 
+export type RestService = 'bandage' | 'stabilize'
+export type SupplyService = 'cache' | 'purge' | RestService
+
 export type RunAction = RunEffect
   | { type: 'enterNode'; id: string }
   | { type: 'battleAction'; action: { type: 'playCard'; instanceId: string } | { type: 'endTurn' } }
   | { type: 'settleBattle' }
   | { type: 'chooseEvent'; id: string }
   | { type: 'chooseReward'; id: CardId }
+  | { type: 'skipReward' }
   | { type: 'buyCard'; id: CardId }
-  | { type: 'useSupply'; service: 'cache' | 'rest' | 'purge' }
+  | { type: 'useSupply'; service: SupplyService }
   | { type: 'leaveSupply' }
   | { type: 'completeNode' }
 
 export type RunCommand = Extract<RunAction, {
   type: 'enterNode' | 'battleAction' | 'chooseEvent' | 'chooseReward'
-    | 'buyCard' | 'useSupply' | 'leaveSupply'
+    | 'skipReward' | 'buyCard' | 'useSupply' | 'leaveSupply'
 }>
 
 export interface SupplyOffer {
@@ -202,7 +208,8 @@ export interface SupplyOffer {
 export interface SupplyState {
   id: SupplyId
   offers: SupplyOffer[]
-  used: Array<'cache' | 'rest' | 'purge'>
+  used: Array<'cache' | 'purge'>
+  restChoice: RestService | null
 }
 
 export interface RunState {

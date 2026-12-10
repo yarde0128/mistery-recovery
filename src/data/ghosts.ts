@@ -7,5 +7,5 @@ export const GHOSTS: Record<GhostId, { name: string; symbol: string; note: strin
 
 export const BALANCE_THRESHOLD = 15
 export const IMBALANCE_THRESHOLD = 35
-export const BALANCE_RELIEF = 8
-export const IMBALANCE_PENALTY = 6
+export const BALANCE_RELIEF = 6
+export const IMBALANCE_PENALTY = 8

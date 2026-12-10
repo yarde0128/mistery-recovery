@@ -27,19 +27,19 @@ export const CARDS: Record<CardId, CardDefinition> = {
   },
   breathe: {
     id: 'breathe', name: '冷静呼吸', kind: 'ACTION', cost: 0,
-    description: '抽 1 张牌。若本回合未打出灵异牌，所有复苏值 −4%。',
+    description: '抽 1 张牌。若本回合未打出灵异牌，所有复苏值 −3%。',
     effect: state => state.plays.supernatural === 0
       ? [draw(), {
         type: 'changeRevival', source: '冷静呼吸',
-        changes: state.player.ghosts.map(ghost => ({ id: ghost.id, delta: -4 })),
+        changes: state.player.ghosts.map(ghost => ({ id: ghost.id, delta: -3 })),
       }]
       : [draw()],
   },
   gaze: {
     id: 'gaze', name: '鬼眼窥视', kind: 'SUPERNATURAL', cost: 0,
-    revival: { id: 'eye', amount: 8 },
-    description: '施加 6 点压制，揭示 1 条杀人规律。',
-    effect: () => [{ type: 'suppress', amount: 6 }, { type: 'revealRule' }],
+    revival: { id: 'eye', amount: 11 },
+    description: '施加 5 点压制，揭示 1 条杀人规律。',
+    effect: () => [{ type: 'suppress', amount: 5 }, { type: 'revealRule' }],
   },
   domain: {
     id: 'domain', name: '一层鬼域', kind: 'SUPERNATURAL', cost: 1,
@@ -55,13 +55,13 @@ export const CARDS: Record<CardId, CardDefinition> = {
   },
   erode: {
     id: 'erode', name: '鬼影侵蚀', kind: 'SUPERNATURAL', cost: 0,
-    revival: { id: 'shadow', amount: 10 },
-    description: '施加 9 点压制。',
-    effect: () => [{ type: 'suppress', amount: 9 }],
+    revival: { id: 'shadow', amount: 13 },
+    description: '施加 8 点压制。',
+    effect: () => [{ type: 'suppress', amount: 8 }],
   },
   headless: {
     id: 'headless', name: '无头压制', kind: 'SUPERNATURAL', cost: 1,
-    revival: { id: 'shadow', amount: 15 },
+    revival: { id: 'shadow', amount: 18 },
     description: '施加 14 点压制。规律全部揭示时，额外压制 6 点。',
     effect: state => [{ type: 'suppress', amount: state.enemy.rules.every(rule => rule.revealed) ? 20 : 14 }],
   },
@@ -73,8 +73,8 @@ export const CARDS: Record<CardId, CardDefinition> = {
   },
   bullet: {
     id: 'bullet', name: '黄金子弹', kind: 'GOLD_ITEM', cost: 1,
-    description: '施加 7 点压制，无复苏代价。',
-    effect: () => [{ type: 'suppress', amount: 7 }],
+    description: '施加 6 点压制，无复苏代价。',
+    effect: () => [{ type: 'suppress', amount: 6 }],
   },
   bag: {
     id: 'bag', name: '黄金裹尸袋', kind: 'GOLD_ITEM', cost: 1, trait: 'retain',
@@ -109,7 +109,7 @@ export const CARDS: Record<CardId, CardDefinition> = {
 
 export const STARTER_DECK: readonly CardId[] = [
   'observe', 'sneak', 'evacuate', 'breathe', 'gaze', 'gaze',
-  'domain', 'stack', 'bullet', 'bullet', 'bag',
+  'domain', 'observe', 'bullet', 'bullet', 'bag',
 ]
 
 export const SHADOW_CARDS: readonly CardId[] = ['erode', 'headless', 'balance']
@@ -119,4 +119,4 @@ export const REWARD_POOL: readonly CardId[] = [
   'bullet', 'candle', 'puppet', 'cleaver', 'erode', 'headless', 'balance',
 ]
 
-export const SHOP_POOL: readonly CardId[] = ['candle', 'puppet', 'bullet', 'cleaver', 'domain', 'headless', 'balance']
+export const SHOP_POOL: readonly CardId[] = ['candle', 'puppet', 'bullet', 'cleaver', 'domain', 'stack', 'headless', 'balance']

@@ -142,7 +142,11 @@ export function RunVitals({ state }: { state: RunState }) {
   )
 }
 
-export function MapView({ state, onEnter }: { state: RunState; onEnter: (id: string) => void }) {
+export function MapView({ state, onEnter, onReopenEvent }: {
+  state: RunState
+  onEnter: (id: string) => void
+  onReopenEvent?: () => void
+}) {
   return (
     <main className="shell route-page">
       <div className="page-heading">
@@ -151,7 +155,9 @@ export function MapView({ state, onEnter }: { state: RunState; onEnter: (id: str
       </div>
       <MapRoute state={state} onEnter={onEnter} />
       <div className="route-footer">
-        <span aria-live="polite">{state.lastMessage || '分支选择会影响牌组与复苏状态。'}</span>
+        {onReopenEvent
+          ? <button type="button" className="button button--primary" onClick={onReopenEvent}>继续事件 <span aria-hidden="true">→</span></button>
+          : <span aria-live="polite">{state.lastMessage || '分支选择会影响牌组与复苏状态。'}</span>}
         <span>档案种子 <b>{state.seed}</b></span>
       </div>
     </main>

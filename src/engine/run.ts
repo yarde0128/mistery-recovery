@@ -5,7 +5,7 @@ import { ActionQueue } from './actions'
 import { applyBattleAction, createBattle, STARTING_MAX_HP } from './battle'
 import { availableNodes, findNode, generateMap, MAP_DEPTH } from './map'
 import { randomFloat, shuffle } from './rng'
-import type { CardId, MapNode, RunAction, RunCommand, RunState, SupplyId, SupplyState } from './types'
+import type { CardId, MapNode, RunAction, RunCommand, RunState, SupplyId, SupplyService, SupplyState } from './types'
 
 export function createRun(seed: number): RunState {
   const normalized = seed >>> 0
@@ -46,10 +46,10 @@ function openSupply(state: RunState, id: SupplyId): SupplyState {
   const pool = id === 'cache' ? SHOP_POOL.filter(card => card !== 'headless' && card !== 'balance') : SHOP_POOL
   const offers = randomCards(state, pool, 3).map(card => ({
     id: card,
-    price: card === 'cleaver' ? 19 : card === 'puppet' ? 16 : card === 'bullet' ? 10 : 13,
+    price: card === 'cleaver' ? 19 : card === 'puppet' || card === 'stack' ? 16 : card === 'bullet' ? 10 : 13,
     bought: false,
   }))
-  return { id, offers, used: [] }
+  return { id, offers, used: [], restChoice: null }
 }
 
 function enterNode(state: RunState, id: string): void {
@@ -105,30 +105,34 @@ function settleBattle(state: RunState): RunAction[] {
   return [{ type: 'earnGold', amount: gold }]
 }
 
-function useSupply(state: RunState, service: Extract<RunAction, { type: 'useSupply' }>['service']): RunAction[] {
+function useSupply(state: RunState, service: SupplyService): RunAction[] {
   const supply = state.supply
-  if (state.phase !== 'supply' || !supply || supply.used.includes(service)) return []
-  if (service === 'cache' && supply.id === 'cache') {
+  if (state.phase !== 'supply' || !supply) return []
+  if (service === 'cache') {
+    if (supply.id !== 'cache' || supply.used.includes(service)) return []
     supply.used.push(service)
     state.lastMessage = `已领取 ${SUPPLY_RULES.cacheGold} 黄金。`
     return [{ type: 'earnGold', amount: SUPPLY_RULES.cacheGold }]
   }
-  if (service === 'rest' && supply.id === 'station') {
-    supply.used.push(service)
-    state.lastMessage = '已完成休整，肉体与复苏状态已更新。'
-    return [
-      { type: 'healRun', amount: SUPPLY_RULES.restHp },
-      { type: 'revivalRun', amount: -SUPPLY_RULES.restRevival },
-    ]
-  }
-  const curse = state.deck.indexOf('corruption')
-  if (service === 'purge' && supply.id === 'station' && curse >= 0 && state.gold >= SUPPLY_RULES.purgePrice) {
+  if (supply.id !== 'station') return []
+
+  if (service === 'purge') {
+    const curse = state.deck.indexOf('corruption')
+    if (supply.used.includes(service) || curse < 0 || state.gold < SUPPLY_RULES.purgePrice) return []
     supply.used.push(service)
     state.deck.splice(curse, 1)
     state.lastMessage = '已移除 1 张灵异侵蚀。'
     return [{ type: 'earnGold', amount: -SUPPLY_RULES.purgePrice }]
   }
-  return []
+
+  if (supply.restChoice !== null) return []
+  supply.restChoice = service
+  if (service === 'bandage') {
+    state.lastMessage = '已包扎伤口，肉体生命已恢复。'
+    return [{ type: 'healRun', amount: SUPPLY_RULES.bandageHp }]
+  }
+  state.lastMessage = '已完成压制镇定，厉鬼复苏有所缓解。'
+  return [{ type: 'revivalRun', amount: -SUPPLY_RULES.stabilizeRevival }]
 }
 
 function reduceRun(state: RunState, action: RunAction): readonly RunAction[] | void {
@@ -156,6 +160,10 @@ function reduceRun(state: RunState, action: RunAction): readonly RunAction[] | v
       if (state.phase !== 'reward' || !state.rewards.includes(action.id)) return
       state.lastMessage += `「${CARDS[action.id].name}」已加入牌组。`
       return [{ type: 'addCard', id: action.id }, { type: 'completeNode' }]
+    case 'skipReward':
+      if (state.phase !== 'reward') return
+      state.lastMessage += '已跳过卡牌奖励。'
+      return [{ type: 'completeNode' }]
     case 'buyCard': {
       const offer = state.supply?.offers.find(entry => entry.id === action.id)
       if (state.phase !== 'supply' || !offer || offer.bought || state.gold < offer.price) return
@@ -176,6 +184,13 @@ function reduceRun(state: RunState, action: RunAction): readonly RunAction[] | v
       return
     case 'healRun':
       state.hp = Math.min(state.maxHp, state.hp + action.amount)
+      return
+    case 'damageRun':
+      state.hp = Math.max(0, state.hp - action.amount)
+      if (state.hp === 0) {
+        state.phase = 'ending'
+        state.ending = { won: false, reason: 'injury' }
+      }
       return
     case 'revivalRun':
       state.ghosts.forEach(ghost => { ghost.revival = Math.max(0, Math.min(100, ghost.revival + action.amount)) })
