@@ -1,19 +1,34 @@
 export type GhostId = 'eye' | 'shadow'
-export type EnemyId = 'knock' | 'infant' | 'warden'
-export type RuleId = 'third-play' | 'empty-hand' | 'extra-draw' | 'numbers'
+export type EnemyId = 'knock' | 'infant' | 'warden' | 'painting' | 'scissors' | 'starving'
+export type RuleId = 'third-play' | 'empty-hand' | 'extra-draw' | 'numbers' | 'ashes' | 'repetition' | 'growth'
+export type EnemyPhase = 1 | 2 | 3 | 4
 export type CardKind = 'ACTION' | 'SUPERNATURAL' | 'GOLD_ITEM' | 'CORRUPTION'
+export type PollutionId = 'corruption' | 'ash'
 export type CardId =
   | 'observe' | 'sneak' | 'evacuate' | 'breathe'
   | 'gaze' | 'domain' | 'stack' | 'erode' | 'headless' | 'balance'
-  | 'bullet' | 'bag' | 'candle' | 'puppet' | 'cleaver' | 'corruption'
+  | 'bullet' | 'bag' | 'candle' | 'puppet' | 'cleaver' | PollutionId
+
+export type RelicId = 'parchment' | 'music-box' | 'porcelain' | 'wardrobe' | 'straw-man' | 'compass'
+
+export interface RelicState {
+  id: RelicId
+  spent: boolean
+}
 
 export interface GhostState {
   id: GhostId
   revival: number
 }
 
-export interface CardInstance {
+export interface CardCopy {
   id: CardId
+  upgraded?: boolean
+}
+
+export type DeckCard = CardId | CardCopy
+
+export interface CardInstance extends CardCopy {
   instanceId: string
 }
 
@@ -39,9 +54,12 @@ export interface EnemyState {
   suppression: number
   maxSuppression: number
   rules: { id: RuleId; revealed: boolean }[]
+  phase?: EnemyPhase
 }
 
 export type Defeat = 'revival' | 'injury'
+export type DefeatCause = { reason: 'injury' } | { reason: 'revival'; ghostId: GhostId }
+export type DamageDefense = 'domain' | 'candle' | 'puppet' | 'music-box' | 'straw-man' | 'porcelain'
 
 export interface BattleState {
   seed: number
@@ -56,14 +74,21 @@ export interface BattleState {
   hand: CardInstance[]
   discardPile: CardInstance[]
   exhaustPile: CardInstance[]
-  plays: { conspicuous: number; supernatural: number }
+  plays: { conspicuous: number; supernatural: number; count: number; lastKind: CardKind | null }
+  previousTurnLastKind: CardKind | null
+  relics: RelicState[]
+  wardrobeDebt: boolean
+  musicBoxTurns: number
+  parchmentPending: boolean
   generatedCorruptions: number
+  generatedAshes: number
   battleLog: string[]
   guardTriggered: boolean
 }
 
 export type BattleAction =
-  | { type: 'setup'; deck: readonly CardId[] }
+  | { type: 'setup'; deck: readonly DeckCard[] }
+  | { type: 'battleOpened' }
   | { type: 'startTurn' }
   | { type: 'playCard'; instanceId: string }
   | { type: 'cardPlayed'; card: CardInstance }
@@ -73,13 +98,16 @@ export type BattleAction =
   | { type: 'endTurn' }
   | { type: 'corruptHand' }
   | { type: 'resolveCurse'; instanceId: string }
-  | { type: 'addCorruption' }
+  | { type: 'addPollution'; id: PollutionId; into: 'discardPile' | 'drawPile' }
+  | { type: 'pollutionSpent'; id: PollutionId }
   | { type: 'discardHand' }
   | { type: 'changeRevival'; changes: readonly { id: GhostId; delta: number }[]; source: string }
   | { type: 'increaseHighestRevival'; amount: number; source: string }
+  | { type: 'randomRevival'; amount: number; source: string }
   | { type: 'balanceGhosts' }
   | { type: 'equalizeGhosts' }
   | { type: 'changeBlock'; delta: number }
+  | { type: 'gainAp'; amount: number }
   | { type: 'changeDomain'; delta: number }
   | { type: 'adjustProtection'; protection: 'candle' | 'puppet'; delta: number }
   | { type: 'suppress'; amount: number }
@@ -87,11 +115,25 @@ export type BattleAction =
   | { type: 'triggerRule'; id: RuleId; effects: readonly BattleAction[] }
   | { type: 'enemyIntent' }
   | { type: 'afterEnemyIntent' }
-  | { type: 'attack'; level: number; damage: number; source: string }
+  | { type: 'advanceEnemyPhase'; source: string }
+  | { type: 'attack'; level: number; damage: number; source: string; rule?: RuleId }
   | { type: 'damageHp'; amount: number; source: string }
   | { type: 'restoreHp'; amount: number }
   | { type: 'contain' }
-  | { type: 'log'; text: string }
+  | { type: 'defeat'; cause: DefeatCause; source: string }
+  | { type: 'saveWithPorcelain'; cause: DefeatCause }
+  | { type: 'activateRelic'; id: RelicId }
+  | { type: 'spendRelic'; id: RelicId }
+  | { type: 'peekParchment' }
+  | { type: 'chooseParchment'; instanceId: string }
+  | { type: 'startMusicBox' }
+  | { type: 'tickMusicBox' }
+  | { type: 'setWardrobeDebt'; owed: boolean }
+  | { type: 'log'; text: string; defense?: DamageDefense }
+
+export type BattleCommand = Extract<BattleAction, {
+  type: 'playCard' | 'endTurn' | 'activateRelic' | 'chooseParchment'
+}>
 
 export type GameAction = BattleAction | RunAction
 
@@ -122,6 +164,7 @@ export interface EnemyDefinition {
   intents: readonly [Intent, ...Intent[]]
   rules: readonly EnemyRule[]
   gold: number
+  phaseIntents?: Readonly<Record<EnemyPhase, Intent>>
 }
 
 export interface CardDefinition {
@@ -134,15 +177,30 @@ export interface CardDefinition {
   quiet?: boolean
   requiresGhost?: GhostId
   revival?: { id: GhostId; amount: number }
+  pollutionRevival?: { id: PollutionId; amount: number }
   effect: (state: Readonly<BattleState>) => readonly BattleAction[]
 }
 
-export type EventId = 'post' | 'shadow'
+export interface RelicDefinition {
+  id: RelicId
+  name: string
+  benefit: string
+  drawback: string
+  activate?: {
+    restriction?: (state: Readonly<BattleState>) => string | null
+    effects: readonly BattleAction[]
+  }
+  rules?: readonly RuleInterceptor[]
+}
+
+export type EventId = 'post' | 'shadow' | 'bus'
 export type SupplyId = 'cache' | 'station'
 export type MapNodeContent =
   | { kind: 'battle'; enemy: EnemyId }
+  | { kind: 'elite'; enemy: EnemyId }
   | { kind: 'event'; event: EventId }
-  | { kind: 'supply'; supply: SupplyId }
+  | { kind: 'shop'; supply: 'cache' }
+  | { kind: 'supply'; supply: 'station' }
 
 export type MapNode = MapNodeContent & {
   id: string
@@ -161,6 +219,8 @@ export type RunEffect =
   | { type: 'healRun'; amount: number }
   | { type: 'damageRun'; amount: number }
   | { type: 'revivalRun'; amount: number }
+  | { type: 'highestRevivalRun'; amount: number }
+  | { type: 'earnRelic' }
   | { type: 'earnGold'; amount: number }
   | { type: 'addCard'; id: CardId }
   | { type: 'bindShadow' }
@@ -184,19 +244,20 @@ export type SupplyService = 'cache' | 'purge' | RestService
 
 export type RunAction = RunEffect
   | { type: 'enterNode'; id: string }
-  | { type: 'battleAction'; action: { type: 'playCard'; instanceId: string } | { type: 'endTurn' } }
+  | { type: 'battleAction'; action: BattleCommand }
   | { type: 'settleBattle' }
   | { type: 'chooseEvent'; id: string }
   | { type: 'chooseReward'; id: CardId }
   | { type: 'skipReward' }
   | { type: 'buyCard'; id: CardId }
   | { type: 'useSupply'; service: SupplyService }
+  | { type: 'upgradeCard'; index: number }
   | { type: 'leaveSupply' }
   | { type: 'completeNode' }
 
 export type RunCommand = Extract<RunAction, {
   type: 'enterNode' | 'battleAction' | 'chooseEvent' | 'chooseReward'
-    | 'skipReward' | 'buyCard' | 'useSupply' | 'leaveSupply'
+    | 'skipReward' | 'buyCard' | 'useSupply' | 'upgradeCard' | 'leaveSupply'
 }>
 
 export interface SupplyOffer {
@@ -209,7 +270,7 @@ export interface SupplyState {
   id: SupplyId
   offers: SupplyOffer[]
   used: Array<'cache' | 'purge'>
-  restChoice: RestService | null
+  restChoice: RestService | 'upgrade' | null
 }
 
 export interface RunState {
@@ -222,8 +283,11 @@ export interface RunState {
   hp: number
   maxHp: number
   gold: number
-  deck: CardId[]
+  deck: DeckCard[]
   ghosts: GhostState[]
+  relics: RelicState[]
+  porcelainShattered: boolean
+  wardrobeDebt: boolean
   battle: BattleState | null
   supply: SupplyState | null
   rewards: CardId[]

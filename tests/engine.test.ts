@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { CARDS, STARTER_DECK } from '../src/data/cards'
+import { cardCopy, STARTER_DECK } from '../src/data/cards'
 import { ActionQueue, MAX_ACTIONS_PER_QUEUE, MAX_TRIGGER_DEPTH } from '../src/engine/actions'
 import { applyBattleAction, createBattle, getPlayRestriction, previewIncomingIntent } from '../src/engine/battle'
 import { availableNodes, generateMap } from '../src/engine/map'
 import { randomFloat, seedFromText, shuffle } from '../src/engine/rng'
 import { applyRunCommand, createRun } from '../src/engine/run'
-import type { BattleAction, BattleState, CardId, GhostState, RunCommand, RunState } from '../src/engine/types'
+import type { BattleAction, BattleState, CardId, DeckCard, GhostState } from '../src/engine/types'
+import { randomRunCommand } from './run-bot'
+import { REPLAY_SEED, REPLAY_STEPS, replayCommand, runBeforeNode } from './v12-replay'
 
 function duel(deck: readonly CardId[], enemy: BattleState['enemy']['id'] = 'knock', ghosts?: GhostState[], hp?: number) {
   return createBattle({ deck, seed: 2026, enemy, ghosts, hp })
@@ -23,22 +25,6 @@ function end(state: BattleState) {
 
 function hasLog(state: BattleState, text: string) {
   return state.battleLog.some(line => line.includes(text))
-}
-
-const SCHOOL_MOVES = [
-  'bullet', 'evacuate', 'end', 'bullet', 'observe', 'sneak', 'end',
-  'bullet', 'bullet', 'end', 'bullet', 'bag',
-] as const
-
-function fight(run: RunState, moves: readonly (CardId | 'end')[]): RunState {
-  return moves.reduce((state, move) => {
-    if (move === 'end') return applyRunCommand(state, { type: 'battleAction', action: { type: 'endTurn' } })
-    const battle = state.battle
-    const card = battle?.hand.find(entry => entry.id === move)
-    if (!battle || !card) throw new Error(`回放无法打出 ${move}`)
-    expect(getPlayRestriction(battle, card)).toBeNull()
-    return applyRunCommand(state, { type: 'battleAction', action: { type: 'playCard', instanceId: card.instanceId } })
-  }, run)
 }
 
 describe('确定性与动作队列', () => {
@@ -345,55 +331,90 @@ describe('核心战斗', () => {
 })
 
 describe('整局推进', () => {
-  it('生成固定六层并保持种子决定的分支排序与位置', () => {
-    const map = generateMap(34)
-    expect(map.layers.map(layer => layer.length)).toEqual([1, 2, 2, 1, 1, 1])
-    expect(map).toStrictEqual(generateMap(34))
-    expect(map).not.toStrictEqual(generateMap(51))
-    expect(map.layers[0]?.[0]?.next).toEqual(['post', 'cache'])
-    expect(map.layers.at(-1)?.[0]?.id).toBe('gate')
+  it('八层路线在 100 个种子下保持连通，含两次精英与可重放的 Boss 轮换', () => {
+    const bosses = new Set<string>()
+    const openers = new Set<string>()
+    for (let seed = 0; seed < 100; seed += 1) {
+      const map = generateMap(seed)
+      expect(map).toEqual(generateMap(seed))
+      expect(map.layers.map(layer => layer.length)).toEqual([1, 2, 2, 2, 2, 2, 1, 1])
+      const start = map.layers[0]?.[0]
+      const boss = map.layers[7]?.[0]
+      if (start?.kind !== 'battle' || boss?.kind !== 'battle') throw new Error('路线缺少起点或终局')
+      openers.add(start.enemy)
+      bosses.add(boss.enemy)
+      expect(map.layers[6]?.[0]?.name).toBe('战前安全屋')
+      const elites = map.layers.slice(2, 6).flat().filter(node => node.kind === 'elite')
+      expect(elites.map(node => node.enemy).sort()).toEqual(['painting', 'scissors'])
+      expect(new Set(map.layers.flat().map(node => node.kind))).toEqual(new Set(['battle', 'elite', 'event', 'shop', 'supply']))
+      for (let floor = 0; floor < 7; floor += 1) {
+        const current = map.layers[floor]!
+        const successors = map.layers[floor + 1]!
+        const valid = new Set(successors.map(node => node.id))
+        expect(new Set(current.flatMap(node => node.next))).toEqual(valid)
+        for (const node of current) {
+          expect(node.next.length).toBeGreaterThan(0)
+          expect(node.next.every(link => valid.has(link))).toBe(true)
+        }
+        if (current.length === 2 && successors.length === 2) {
+          expect(current.flatMap(node => node.next)).toHaveLength(3)
+          current.forEach((node, lane) => expect(node.next).toContain(successors[lane]!.id))
+        }
+      }
+    }
+    expect(openers).toEqual(new Set(['knock', 'infant']))
+    expect(bosses).toEqual(new Set(['warden', 'starving']))
+    expect(generateMap(34)).not.toEqual(generateMap(51))
   })
 
-  it('拒绝跳层和乱序交互，不污染之前的状态', () => {
+  it('拒绝跳层、未连通分支和乱序交互', () => {
     const start = createRun(42)
     expect(availableNodes(start)).toEqual(['school'])
     expect(applyRunCommand(start, { type: 'enterNode', id: 'gate' })).toStrictEqual(start)
-    const next = applyRunCommand(start, { type: 'enterNode', id: 'school' })
-    expect(next.phase).toBe('battle')
-    expect(next.battle?.turn).toBe(1)
-    expect(applyRunCommand(next, { type: 'chooseReward', id: 'cleaver' })).toStrictEqual(next)
-    expect(applyRunCommand(next, { type: 'skipReward' })).toStrictEqual(next)
+    const battle = applyRunCommand(start, { type: 'enterNode', id: 'school' })
+    expect(battle.phase).toBe('battle')
+    expect(battle.battle?.turn).toBe(1)
+    expect(applyRunCommand(battle, { type: 'chooseReward', id: 'cleaver' })).toStrictEqual(battle)
+    expect(applyRunCommand(battle, { type: 'skipReward' })).toStrictEqual(battle)
     expect(start.phase).toBe('map')
+    const secondLayer = start.map.layers[1]!
+    const singleLink = secondLayer.find(node => node.next.length === 1)!
+    const inaccessible = start.map.layers[2]!.find(node => !singleLink.next.includes(node.id))!
+    const next = { ...start, completed: ['school', singleLink.id] }
+    expect(applyRunCommand(next, { type: 'enterNode', id: inaccessible.id })).toStrictEqual(next)
   })
 
-  it('撕信获得侵蚀，整备站购牌、休整和移除各自准确结算', () => {
-    let state = { ...createRun(42), completed: ['school'], hp: 24 }
-    state = applyRunCommand(state, { type: 'enterNode', id: 'post' })
+  it('撕信可带入侵蚀，商店购牌和移除各自准确结算', () => {
+    let state = applyRunCommand(runBeforeNode('post'), { type: 'enterNode', id: 'post' })
     state = applyRunCommand(state, { type: 'chooseEvent', id: 'tear' })
     expect(state.gold).toBe(32)
     expect(state.ghosts[0]?.revival).toBe(8)
-    expect(state.deck.filter(id => id === 'corruption')).toHaveLength(1)
-    state = { ...state, completed: ['school', 'post', 'shadow', 'nursery'] }
-    state = applyRunCommand(state, { type: 'enterNode', id: 'station' })
+    expect(state.deck.filter(card => cardCopy(card).id === 'corruption')).toHaveLength(1)
+    state = applyRunCommand({ ...state, completed: runBeforeNode('night-market').completed }, { type: 'enterNode', id: 'night-market' })
     const offer = state.supply?.offers[0]
-    if (!offer) throw new Error('整备站没有报价')
+    if (!offer) throw new Error('交易点没有报价')
     state = applyRunCommand(state, { type: 'buyCard', id: offer.id })
     state = applyRunCommand(state, { type: 'buyCard', id: offer.id })
     expect(state.gold).toBe(32 - offer.price)
     state = applyRunCommand(state, { type: 'useSupply', service: 'purge' })
-    expect(state.deck).not.toContain('corruption')
-    state = applyRunCommand(state, { type: 'useSupply', service: 'bandage' })
-    expect(state.hp).toBe(36)
-    expect(state.ghosts[0]?.revival).toBe(8)
-    expect(applyRunCommand(state, { type: 'useSupply', service: 'stabilize' })).toStrictEqual(state)
-    expect(applyRunCommand(state, { type: 'useSupply', service: 'bandage' })).toStrictEqual(state)
+    expect(state.deck.map(cardCopy).map(card => card.id)).not.toContain('corruption')
     expect(state.gold).toBe(26 - offer.price)
-    expect(applyRunCommand(state, { type: 'leaveSupply' }).completed.at(-1)).toBe('station')
+  })
+
+  it('安全屋包扎只恢复 12 HP，并锁定其它整备', () => {
+    const start = { ...runBeforeNode('station'), hp: 24, ghosts: [{ id: 'eye', revival: 8 }] satisfies GhostState[] }
+    const supply = applyRunCommand(start, { type: 'enterNode', id: 'station' })
+    const next = applyRunCommand(supply, { type: 'useSupply', service: 'bandage' })
+    expect(next.hp).toBe(36)
+    expect(next.ghosts[0]?.revival).toBe(8)
+    expect(applyRunCommand(next, { type: 'useSupply', service: 'stabilize' })).toStrictEqual(next)
+    expect(applyRunCommand(next, { type: 'upgradeCard', index: 0 })).toStrictEqual(next)
+    expect(applyRunCommand(next, { type: 'leaveSupply' }).completed.at(-1)).toBe('station')
   })
 
   it('压制镇定降低双鬼复苏，之后不能包扎', () => {
     const start = {
-      ...createRun(42), completed: ['school', 'post', 'shadow', 'nursery'], hp: 24,
+      ...runBeforeNode('station'), hp: 24,
       ghosts: [{ id: 'eye', revival: 14 }, { id: 'shadow', revival: 6 }] satisfies GhostState[],
     }
     const supply = applyRunCommand(start, { type: 'enterNode', id: 'station' })
@@ -405,7 +426,7 @@ describe('整局推进', () => {
   })
 
   it('送信奖励 12 黄金、减 6% 复苏并扣除 4 HP，致命时立即结束', () => {
-    const start = { ...createRun(42), completed: ['school'], ghosts: [{ id: 'eye', revival: 17 }] satisfies GhostState[] }
+    const start = { ...runBeforeNode('post'), ghosts: [{ id: 'eye', revival: 17 }] satisfies GhostState[] }
     const deliver = (hp: number) => {
       const event = applyRunCommand({ ...start, hp }, { type: 'enterNode', id: 'post' })
       return applyRunCommand(event, { type: 'chooseEvent', id: 'deliver' })
@@ -414,15 +435,15 @@ describe('整局推进', () => {
     expect(next.hp).toBe(6)
     expect(next.gold).toBe(20)
     expect(next.ghosts[0]?.revival).toBe(11)
-    expect(next.completed).toEqual(['school', 'post'])
+    expect(next.completed.at(-1)).toBe('post')
     const lost = deliver(4)
     expect(lost.hp).toBe(0)
     expect(lost.ending).toEqual({ won: false, reason: 'injury' })
-    expect(lost.completed).toEqual(['school'])
+    expect(lost.completed).toEqual(start.completed)
   })
 
-  it('总部先期补给可领取一次黄金，驾驭事件加入第二只厉鬼和三张牌', () => {
-    let state = { ...createRun(42), completed: ['school'] }
+  it('补给可领取一次黄金，驾驭事件加入第二只厉鬼和三张牌', () => {
+    let state = runBeforeNode('cache')
     state = applyRunCommand(state, { type: 'enterNode', id: 'cache' })
     state = applyRunCommand(state, { type: 'useSupply', service: 'cache' })
     state = applyRunCommand(state, { type: 'useSupply', service: 'cache' })
@@ -432,12 +453,15 @@ describe('整局推进', () => {
     state = applyRunCommand(state, { type: 'chooseEvent', id: 'take-shadow' })
     expect(state.ghosts).toEqual([{ id: 'eye', revival: 0 }, { id: 'shadow', revival: 12 }])
     expect(state.deck.slice(-3)).toEqual(['erode', 'headless', 'balance'])
-    expect(availableNodes(state)).toEqual(['nursery'])
+    expect(availableNodes(state)).toEqual(['hall'])
   })
 
   it('可跳过战后卡牌，保留黄金和原牌组并解锁下一层', () => {
-    const start = applyRunCommand(createRun(2026), { type: 'enterNode', id: 'school' })
-    const reward = fight(start, SCHOOL_MOVES)
+    let reward = createRun(REPLAY_SEED)
+    for (const step of REPLAY_STEPS) {
+      reward = applyRunCommand(reward, replayCommand(reward, step))
+      if (reward.phase === 'reward') break
+    }
     expect(reward.phase).toBe('reward')
     const next = applyRunCommand(reward, { type: 'skipReward' })
     expect(next.phase).toBe('map')
@@ -445,94 +469,77 @@ describe('整局推进', () => {
     expect(next.gold).toBe(reward.gold)
     expect(next.completed).toEqual(['school'])
     expect(next.rewards).toEqual([])
-    expect(availableNodes(next)).toEqual(['post', 'cache'])
+    expect(new Set(availableNodes(next))).toEqual(new Set(['clinic', 'cache']))
   })
 
-  it('以 v1.1 数值完整关押三个遭遇，通关六层', () => {
-    let state = createRun(2026)
-    const act = (action: RunCommand) => { state = applyRunCommand(state, action) }
-    const enter = (id: string) => act({ type: 'enterNode', id })
-    const reward = (id: CardId) => {
-      expect(state.phase).toBe('reward')
-      expect(new Set(state.rewards).size).toBe(3)
-      expect(state.rewards).toContain(id)
-      act({ type: 'chooseReward', id })
+  it('正常操作经过精英与升级、完成八层并关押饿死鬼', () => {
+    let state = createRun(REPLAY_SEED)
+    let boss: BattleState['enemy']['id'] | undefined
+    for (const step of REPLAY_STEPS) {
+      state = applyRunCommand(state, replayCommand(state, step))
+      if (state.activeNodeId === 'gate' && state.battle) boss = state.battle.enemy.id
+      if (state.activeNodeId === 'elite-5' && state.phase === 'reward') {
+        expect(state.relics.map(relic => relic.id)).toEqual(['music-box', 'straw-man'])
+        expect(state.rewards).toHaveLength(3)
+      }
     }
-
-    enter('school')
-    state = fight(state, SCHOOL_MOVES)
-    expect(state.hp).toBe(24)
-    reward('puppet')
-    enter('post')
-    act({ type: 'chooseEvent', id: 'deliver' })
-    expect(state.hp).toBe(20)
-    enter('shadow')
-    act({ type: 'chooseEvent', id: 'take-shadow' })
-    enter('nursery')
-    expect(state.battle?.player.ghosts).toEqual([{ id: 'eye', revival: 0 }, { id: 'shadow', revival: 12 }])
-    state = fight(state, ['gaze', 'headless', 'gaze', 'end', 'bullet', 'bullet', 'balance', 'end', 'end', 'puppet', 'bag'])
-    expect(state.hp).toBe(11)
-    reward('stack')
-    enter('station')
-    act({ type: 'useSupply', service: 'bandage' })
-    act({ type: 'buyCard', id: 'bullet' })
-    act({ type: 'leaveSupply' })
-    enter('gate')
-    state = fight(state, [
-      'erode', 'puppet', 'end', 'bullet', 'bullet', 'bullet', 'end', 'gaze',
-      'headless', 'stack', 'end', 'balance', 'end', 'end', 'bag',
-    ])
-    expect(state.completed).toEqual(['school', 'post', 'shadow', 'nursery', 'station', 'gate'])
+    expect(boss).toBe('starving')
+    expect(state.completed).toEqual(['school', 'clinic', 'shadow', 'bus', 'elite-5', 'night-market', 'station', 'gate'])
+    expect(state.deck[13]).toEqual({ id: 'headless', upgraded: true })
     expect(state.ending).toEqual({ won: true })
-    expect(state.hp).toBe(10)
-    expect(state.gold).toBe(78)
+    expect(state.hp).toBe(22)
+    expect(state.gold).toBe(106)
   })
 })
 
-describe('随机合法 Bot 压测', () => {
-  it('1000 场战斗的每次动作均保持计数和唯一性，且在有界步数内结束', () => {
-    const enemies = ['knock', 'infant', 'warden'] as const
-    let wins = 0
-    let losses = 0
-    let turns = 0
-    let actions = 0
-    for (let seed = 0; seed < 1000; seed += 1) {
-      const deck = seed % 2 === 0
-        ? [...STARTER_DECK, 'candle', 'puppet', 'cleaver'] as const
-        : [...STARTER_DECK, 'erode', 'headless', 'balance', 'corruption'] as const
-      const ghosts: GhostState[] = [{ id: 'eye', revival: seed % 16 }]
-      if (seed % 2 === 1) ghosts.push({ id: 'shadow', revival: 12 })
-      let state = createBattle({ seed, enemy: enemies[seed % enemies.length]!, deck, ghosts })
-      let botRng = seed ^ 0xabc19662
+function verifyPiles(battle: BattleState, deck: readonly DeckCard[]) {
+  const actual = [...battle.hand, ...battle.drawPile, ...battle.discardPile, ...battle.exhaustPile]
+  const ids = new Set(actual.map(card => card.instanceId))
+  const expected = deck.map(cardCopy).map(card => card.upgraded ? `${card.id}+` : card.id)
+  for (let index = 0; index < battle.generatedCorruptions; index += 1) expected.push('corruption')
+  for (let index = 0; index < battle.generatedAshes; index += 1) expected.push('ash')
+  const cards = actual.map(card => card.upgraded ? `${card.id}+` : card.id)
+  if (ids.size !== actual.length || cards.sort().join(',') !== expected.sort().join(',')) {
+    throw new Error(`牌区守恒失败，战斗 seed ${battle.seed}，敌人 ${battle.enemy.id}，回合 ${battle.turn}`)
+  }
+  if (battle.guardTriggered) throw new Error(`战斗 ${battle.seed} 触发了队列保护`)
+}
 
-      const verify = () => {
-        const cards = [...state.drawPile, ...state.hand, ...state.discardPile, ...state.exhaustPile]
-        expect(cards.length, `seed=${seed}, turn=${state.turn}`).toBe(deck.length + state.generatedCorruptions)
-        expect(new Set(cards.map(card => card.instanceId)).size).toBe(cards.length)
-        for (const id of Object.keys(CARDS) as CardId[]) {
-          const generated = id === 'corruption' ? state.generatedCorruptions : 0
-          expect(cards.filter(card => card.id === id).length).toBe(deck.filter(cardId => cardId === id).length + generated)
-        }
-        expect(state.guardTriggered).toBe(false)
-      }
-      verify()
-      for (let step = 0; state.status === 'active' && step < 400; step += 1) {
-        const legal = state.hand.filter(card => !getPlayRestriction(state, card))
-        const [value, progressedSeed] = randomFloat(botRng)
-        botRng = progressedSeed
-        const choice = legal[Math.floor(value * (legal.length + 1))]
-        state = choice ? applyBattleAction(state, { type: 'playCard', instanceId: choice.instanceId }) : end(state)
+describe('八层随机合法 Bot 压测', () => {
+  it('1000 局远征保持牌区守恒、无死循环且通关率达标', () => {
+    let wins = 0
+    let actions = 0
+    let battles = 0
+    const reached = new Set<BattleState['enemy']['id']>()
+    for (let seed = 0; seed < 1000; seed += 1) {
+      let state = createRun(seed)
+      let botSeed = seed ^ 0x76f1b37a
+      for (let step = 0; step < 500 && state.phase !== 'ending'; step += 1) {
+        const [command, nextSeed] = randomRunCommand(state, botSeed)
+        botSeed = nextSeed
+        const previous = state
+        state = applyRunCommand(state, command)
         actions += 1
-        verify()
+        const battle = state.battle
+        if (battle) {
+          verifyPiles(battle, state.deck)
+          if (command.type === 'enterNode') {
+            battles += 1
+            reached.add(battle.enemy.id)
+          }
+        } else if (state.ending?.won && previous.battle && command.type === 'battleAction') {
+          verifyPiles(applyBattleAction(previous.battle, command.action), previous.deck)
+        }
       }
-      expect(state.status, `seed=${seed} exceeded 400 actions`).not.toBe('active')
-      turns += state.turn
-      if (state.status === 'won') wins += 1
-      else losses += 1
+      expect(state.phase, `远征 ${seed} 超过 500 步`).toBe('ending')
+      if (state.ending?.won) {
+        expect(state.completed).toHaveLength(8)
+        wins += 1
+      }
     }
-    expect(wins / 1000).toBeGreaterThanOrEqual(.15)
-    expect(wins / 1000).toBeLessThanOrEqual(.40)
-    expect(turns).toBeGreaterThanOrEqual(500)
-    console.info(`压测：1000 场 / ${turns} 回合 / ${actions} 动作 / ${wins} 胜 ${losses} 负`)
-  }, 30_000)
+    expect(reached.size).toBe(6)
+    expect(wins / 1000).toBeGreaterThanOrEqual(.18)
+    expect(wins / 1000).toBeLessThanOrEqual(.35)
+    console.info(`完整远征压测：1000 局 / ${battles} 场战斗 / ${actions} 动作 / ${wins} 胜 ${1000 - wins} 负`)
+  }, 60_000)
 })

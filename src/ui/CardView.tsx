@@ -1,7 +1,7 @@
 import { useId } from 'react'
-import { CARD_LABELS, CARDS } from '../data/cards'
+import { CARD_LABELS, cardCopy, cardDefinition } from '../data/cards'
 import { GHOSTS } from '../data/ghosts'
-import type { CardId, CardKind } from '../engine/types'
+import type { CardCopy, CardId, CardKind, DeckCard } from '../engine/types'
 
 const CARD_STYLE: Record<CardKind, string> = {
   ACTION: 'action',
@@ -18,13 +18,26 @@ interface CardProps {
   count?: number
   label?: string
   shortcut?: number
+  upgraded?: boolean
 }
 
-export function CardView({ id, onClick, restriction, ready = false, count, label, shortcut }: CardProps) {
-  const card = CARDS[id]
+export function groupCards(deck: readonly DeckCard[]) {
+  const groups = new Map<string, { key: string; card: CardCopy; count: number }>()
+  for (const entry of deck) {
+    const card = cardCopy(entry)
+    const key = card.upgraded ? `${card.id}+` : card.id
+    const group = groups.get(key)
+    if (group) group.count += 1
+    else groups.set(key, { key, card, count: 1 })
+  }
+  return [...groups.values()]
+}
+
+export function CardView({ id, upgraded = false, onClick, restriction, ready = false, count, label, shortcut }: CardProps) {
+  const card = cardDefinition({ id, upgraded })
   const details = useId()
   const style = CARD_STYLE[card.kind]
-  const classes = `card card--${style}${restriction ? ' card--locked' : ''}${ready ? ' card--ready' : ''}`
+  const classes = `card card--${style}${restriction ? ' card--locked' : ''}${ready ? ' card--ready' : ''}${upgraded ? ' card--upgraded' : ''}`
   const content = (
     <>
       <span className="card__header">
@@ -50,6 +63,7 @@ export function CardView({ id, onClick, restriction, ready = false, count, label
       type="button"
       className="card-button"
       data-card-id={id}
+      data-upgraded={upgraded || undefined}
       aria-label={label ?? `打出${card.name}`}
       aria-describedby={details}
       aria-disabled={!!restriction}
@@ -59,5 +73,5 @@ export function CardView({ id, onClick, restriction, ready = false, count, label
     >
       <span className={classes}>{content}</span>
     </button>
-  ) : <article className={classes} data-card-id={id}>{content}</article>
+  ) : <article className={classes} data-card-id={id} data-upgraded={upgraded || undefined}>{content}</article>
 }

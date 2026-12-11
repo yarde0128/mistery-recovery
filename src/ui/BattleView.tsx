@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { CARDS } from '../data/cards'
+import { CARD_LABELS, cardDefinition } from '../data/cards'
 import { ENEMIES } from '../data/enemies'
 import { BALANCE_THRESHOLD, GHOSTS, IMBALANCE_THRESHOLD } from '../data/ghosts'
-import { AP_PER_TURN, getIntent, getPlayRestriction, isStunned, previewIncomingIntent } from '../engine/battle'
-import type { BattleState, CardInstance, GhostId, MapNode } from '../engine/types'
-import { CardView } from './CardView'
+import {
+  AP_PER_TURN, getEnemyPhaseDetails, getIntent, getPlayRestriction, isStunned,
+  parchmentChoices, previewCardPlay, previewIncomingIntent, previewTurnEnd,
+} from '../engine/battle'
+import type { PlayPreview } from '../engine/battle'
+import type { BattleCommand, BattleState, CardInstance, MapNode, RelicState } from '../engine/types'
+import { CardView, groupCards } from './CardView'
 import { Glyph, Meter, Modal } from './Controls'
 import { hasOpenDialog, shortcutKey } from './keyboard'
+import { RelicStrip } from './RelicStrip'
 
 const PILES = {
   drawPile: '抽牌堆',
@@ -17,20 +22,15 @@ const PILES = {
 
 type Pile = keyof typeof PILES
 
-interface RevivalForecast {
-  ghost: GhostId
-  increase: number
-  after: number
-}
-
 function StatusPanel({ state, forecast, hits }: {
   state: BattleState
-  forecast: RevivalForecast | undefined
+  forecast: PlayPreview | null
   hits: number
 }) {
   const player = state.player
   const [first, second] = player.ghosts
   const difference = first && second ? Math.abs(first.revival - second.revival) : null
+  const apSlots = Math.max(AP_PER_TURN, player.ap)
   return (
     <section className="fighter panel" aria-label="驭鬼者状态">
       {hits > 0 && <i className="fighter__hit-flash" key={hits} aria-hidden="true" />}
@@ -42,8 +42,8 @@ function StatusPanel({ state, forecast, hits }: {
       <div className="fighter__resources">
         <div>
           <span>行动点</span>
-          <strong className="ap-pips" aria-label={`${player.ap} / ${AP_PER_TURN} 行动点`}>
-            {Array.from({ length: AP_PER_TURN }, (_, index) => <i key={index} className={index < player.ap ? 'filled' : ''} />)}
+          <strong className="ap-pips" aria-label={`${player.ap} / ${apSlots} 行动点`}>
+            {Array.from({ length: apSlots }, (_, index) => <i key={index} className={index < player.ap ? 'filled' : ''} />)}
           </strong>
         </div>
         <div><span>鬼域</span><strong>{player.domainLevel} <small>层</small></strong></div>
@@ -52,22 +52,24 @@ function StatusPanel({ state, forecast, hits }: {
       <div className="fighter__ghosts">
         <h3>厉鬼复苏</h3>
         {player.ghosts.map(ghost => {
-          const prediction = forecast?.ghost === ghost.id ? forecast : undefined
-          const danger = ghost.revival >= 75 || (prediction?.after ?? 0) >= 75
-          const lethal = (prediction?.after ?? 0) >= 100
+          const prediction = forecast?.revival.find(change => change.ghostId === ghost.id)
+          const danger = ghost.revival >= 75 || (prediction?.peak ?? 0) >= 75
+          const lethal = forecast?.defeat === 'revival' && (prediction?.final ?? 0) >= 100
+          const porcelainBreaks = forecast?.porcelainShatters && (prediction?.peak ?? 0) >= 100 && !lethal
           return (
             <div className={`fighter__ghost${danger ? ' fighter__ghost--danger' : ''}`} key={ghost.id}>
               <div className="stat-title">
                 <span className="ghost-name"><i aria-hidden="true">{GHOSTS[ghost.id].symbol}</i>{GHOSTS[ghost.id].name}</span>
                 <strong>
                   {ghost.revival}<small>%</small>
-                  {prediction && <span className="revival-preview">+{prediction.increase}%</span>}
+                  {prediction && <span className="revival-preview">+{prediction.peak - prediction.initial}%</span>}
                 </strong>
               </div>
-              <Meter label={`${GHOSTS[ghost.id].name}复苏`} value={ghost.revival} max={100} forecast={prediction?.after} tone={danger ? 'danger' : 'revival'} />
+              <Meter label={`${GHOSTS[ghost.id].name}复苏`} value={ghost.revival} max={100} forecast={prediction?.peak} tone={danger ? 'danger' : 'revival'} />
               {lethal
                 ? <span className="ghost-alert ghost-alert--lethal" role="status">打出即复苏暴毙！</span>
-                : danger && <span className="ghost-alert">复苏警戒</span>}
+                : porcelainBreaks ? <span className="ghost-alert ghost-alert--lethal" role="status">鬼瓷将碎裂</span>
+                  : danger && <span className="ghost-alert">复苏警戒</span>}
             </div>
           )
         })}
@@ -94,17 +96,27 @@ const DEFENSE_LABELS = {
   domain: '鬼域偏移',
   candle: '烛火庇护',
   puppet: '替死娃娃',
+  'music-box': '八音盒庇护',
+  'straw-man': '替死草人',
+  porcelain: '鬼瓷救命',
 }
 
-function EnemyPanel({ state, warnThirdPlay, suppressionGains }: {
+const PHASE_NAMES = ['一阶段', '二阶段', '三阶段', '四阶段'] as const
+
+function EnemyPanel({ state, playPreview, suppressionGains }: {
   state: BattleState
-  warnThirdPlay: boolean
+  playPreview: PlayPreview | null
   suppressionGains: number
 }) {
   const enemy = ENEMIES[state.enemy.id]
   const stunned = isStunned(state)
   const intent = getIntent(state)
   const forecast = useMemo(() => previewIncomingIntent(state), [state])
+  const endPreview = useMemo(() => previewTurnEnd(state), [state])
+  const phase = getEnemyPhaseDetails(state)
+  const warnings = enemy.rules.filter(rule => playPreview?.knownRules.includes(rule.id))
+  const repetitionShown = state.enemy.rules.some(rule => rule.id === 'repetition' && rule.revealed)
+  const phaseProgress = endPreview?.phase
   const defenseNote = forecast.defense ? DEFENSE_LABELS[forecast.defense]
     : forecast.blocked > 0 ? `防御抵消 ${forecast.blocked}` : ''
   return (
@@ -113,7 +125,7 @@ function EnemyPanel({ state, warnThirdPlay, suppressionGains }: {
         <div className="enemy__image" aria-hidden="true"><i /></div>
         <div className="enemy__copy">
           <p className="eyebrow">{enemy.subtitle}</p>
-          <h2>{enemy.name}</h2>
+          <h2>{enemy.name}{phase && <span className="enemy-stage" data-phase={phase.phase}>{PHASE_NAMES[phase.phase - 1]}</span>}</h2>
           {state.status === 'won'
             ? <span className="intent intent--ready"><Glyph name="seal" /> 已关押</span>
             : stunned
@@ -129,6 +141,19 @@ function EnemyPanel({ state, warnThirdPlay, suppressionGains }: {
               预计承受 <strong>{forecast.damage}</strong> 点伤害 {defenseNote && <span>（{defenseNote}）</span>}
             </p>
           )}
+          {phase && (
+            <p className="enemy-phase-hint">
+              {phase.retreat > 0 ? `回合末压制回退 ${phase.retreat} 点`
+                : phaseProgress !== undefined && phaseProgress > phase.phase ? `回合末将进入${PHASE_NAMES[phaseProgress - 1]}`
+                  : `再结算 ${phase.roundsUntilGrowth} 回合或吞噬污染后成长`}
+            </p>
+          )}
+          {endPreview?.defeat
+            ? <p className="intent-forecast intent-forecast--damage">结束回合将{endPreview.defeat === 'revival' ? '触发致命复苏' : '因致命伤判败'}</p>
+            : endPreview?.porcelainShatters
+              ? <p className="intent-forecast intent-forecast--damage">结束回合将消耗鬼瓷</p>
+              : endPreview && endPreview.hpLoss !== forecast.damage && (phase || endPreview.knownRules.length > 0)
+                && <p className="intent-forecast">回合结算预计失去 {endPreview.hpLoss} HP</p>}
         </div>
         <div className="enemy__suppression">
           <div className="stat-title">
@@ -141,15 +166,17 @@ function EnemyPanel({ state, warnThirdPlay, suppressionGains }: {
       <div className="enemy__rules">
         <div className="rules-label">
           <h3>杀人规律</h3>
-          {warnThirdPlay
-            ? <span className="rule-warning" role="status">将触发敲门声律</span>
+          {warnings.length > 0
+            ? <span className="rule-warning" role="status">将触发{warnings.map(rule => rule.name).join('、')}{!!playPreview?.hpLoss && ` · ${playPreview.hpLoss} HP`}</span>
+            : repetitionShown && state.previousTurnLastKind
+              ? <span>上回合末张 · {CARD_LABELS[state.previousTurnLastKind]}</span>
             : <span>{state.enemy.rules.filter(rule => rule.revealed).length} / {enemy.rules.length} 已揭示</span>}
         </div>
         <div className="rules-list">
           {enemy.rules.map(rule => {
             const revealed = state.enemy.rules.some(entry => entry.id === rule.id && entry.revealed)
             return (
-              <div className={`rule${revealed ? ' rule--revealed' : ''}${warnThirdPlay && rule.id === 'third-play' ? ' rule--imminent' : ''}`} key={rule.id}>
+              <div className={`rule${revealed ? ' rule--revealed' : ''}${playPreview?.knownRules.includes(rule.id) ? ' rule--imminent' : ''}`} key={rule.id}>
                 <Glyph name={revealed ? 'warning' : 'eye'} />
                 <div><strong>{revealed ? rule.name : '？？？'}</strong><p>{revealed ? rule.description : '尚未发现触发条件'}</p></div>
               </div>
@@ -182,42 +209,36 @@ function LogPanel({ logs, folded, onToggle }: { logs: string[]; folded: boolean;
 
 function PileCards({ cards }: { cards: CardInstance[] }) {
   if (!cards.length) return <p className="empty-state">这个区域还没有牌。</p>
-  const count = new Map<CardInstance['id'], number>()
-  for (const card of cards) count.set(card.id, (count.get(card.id) ?? 0) + 1)
-  return <div className="card-grid">{[...count].map(([id, copies]) => <CardView key={id} id={id} count={copies} />)}</div>
+  return <div className="card-grid">{groupCards(cards).map(({ key, card, count }) => <CardView key={key} {...card} count={count} />)}</div>
 }
 
-export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
+export function BattleView({ state, node, onAction, runRelics, onReopenReward }: {
   state: BattleState
   node: MapNode | undefined
-  onPlay: (id: string) => void
-  onEnd: () => void
+  onAction: (command: BattleCommand) => void
+  runRelics: readonly RelicState[]
   onReopenReward?: () => void
 }) {
   const [folded, setFolded] = useState(false)
   const [pile, setPile] = useState<Pile | null>(null)
   const [confirmEnd, setConfirmEnd] = useState(false)
+  const [parchmentHidden, setParchmentHidden] = useState(false)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const previousState = useRef(state)
   const [feedback, setFeedback] = useState({ hits: 0, suppressionGains: 0 })
-  const canContain = isStunned(state) && state.status === 'active'
+  const canContain = isStunned(state) && state.status === 'active' && !state.parchmentPending
   const bag = state.hand.find(card => card.id === 'bag')
   const canPlayBag = !!bag && getPlayRestriction(state, bag) === null
   const containHint = canContain
     ? canPlayBag ? '压制已满，打出黄金裹尸袋完成关押。'
       : bag ? '压制已满，关押需要 1 个行动点。' : '压制已满，抽到黄金裹尸袋后即可关押。'
-    : '1–9 出牌 · E 或空格结束回合'
+    : state.parchmentPending ? '请先选定人皮纸上的牌。' : '1–9 出牌 · E 或空格结束回合'
   const inspected = state.hand.find(card => card.instanceId === hoveredId)
     ?? state.hand.find(card => card.instanceId === focusedId)
-  const card = inspected && CARDS[inspected.id]
-  const revival = card?.revival
-  const ghost = revival && state.player.ghosts.find(entry => entry.id === revival.id)
-  const forecast = state.status === 'active' && revival && ghost
-    ? { ghost: ghost.id, increase: revival.amount, after: ghost.revival + revival.amount }
-    : undefined
-  const warnThirdPlay = state.status === 'active' && !!card && card.cost !== null && !card.quiet && (forecast?.after ?? 0) < 100
-    && state.plays.conspicuous === 2 && state.enemy.rules.some(rule => rule.id === 'third-play' && rule.revealed)
+  const forecast = useMemo(() => inspected && !getPlayRestriction(state, inspected)
+    ? previewCardPlay(state, inspected)
+    : null, [state, inspected])
 
   useEffect(() => {
     const previous = previousState.current
@@ -234,9 +255,10 @@ export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
 
   const requestEnd = useCallback(() => {
     if (state.status !== 'active') return
-    if (canPlayBag) setConfirmEnd(true)
-    else onEnd()
-  }, [canPlayBag, onEnd, state.status])
+    if (state.parchmentPending) setParchmentHidden(false)
+    else if (canPlayBag) setConfirmEnd(true)
+    else onAction({ type: 'endTurn' })
+  }, [canPlayBag, onAction, state.parchmentPending, state.status])
 
   useEffect(() => {
     function handleBattleShortcut(event: KeyboardEvent) {
@@ -255,23 +277,37 @@ export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
         const slot = state.hand[Number(key) - 1]
         if (slot && !getPlayRestriction(state, slot)) {
           event.preventDefault()
-          onPlay(slot.instanceId)
+          onAction({ type: 'playCard', instanceId: slot.instanceId })
         }
       }
     }
     window.addEventListener('keydown', handleBattleShortcut)
     return () => window.removeEventListener('keydown', handleBattleShortcut)
-  }, [onPlay, requestEnd, state])
+  }, [onAction, requestEnd, state])
 
   return (
     <main className="shell battle-page">
       <div className="battle-heading">
-        <div className="battle-location"><span className="eyebrow">第 {node?.layer ?? 1} 层</span><span className="heading-slash">/</span><strong>{node?.name ?? ENEMIES[state.enemy.id].name}</strong></div>
-        <span className="turn-indicator">回合 <strong>{String(state.turn).padStart(2, '0')}</strong></span>
+        <div className="battle-location">
+          <span className="eyebrow">第 {node?.layer ?? 1} 层</span><span className="heading-slash">/</span>
+          <strong>{node?.name ?? ENEMIES[state.enemy.id].name}</strong>
+          {node?.kind === 'elite' && <span className="elite-indicator">精英战</span>}
+        </div>
+        <div className="battle-toolbar">
+          <RelicStrip
+            relics={state.status === 'active' ? state.relics : runRelics} wardrobeDebt={state.wardrobeDebt}
+            battle={state.status === 'active' ? state : undefined}
+            onActivate={id => {
+              setParchmentHidden(false)
+              onAction({ type: 'activateRelic', id })
+            }}
+          />
+          <span className="turn-indicator">回合 <strong>{String(state.turn).padStart(2, '0')}</strong></span>
+        </div>
       </div>
       <div className={`arena-grid${folded ? ' arena-grid--folded' : ''}`}>
         <StatusPanel state={state} forecast={forecast} hits={feedback.hits} />
-        <EnemyPanel state={state} warnThirdPlay={warnThirdPlay} suppressionGains={feedback.suppressionGains} />
+        <EnemyPanel state={state} playPreview={forecast} suppressionGains={feedback.suppressionGains} />
         <LogPanel logs={state.battleLog} folded={folded} onToggle={() => setFolded(value => !value)} />
       </div>
       <section className="hand-panel" aria-label="手牌区">
@@ -285,7 +321,7 @@ export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
             </div>
             {onReopenReward
               ? <button type="button" className="button button--primary end-turn" onClick={onReopenReward}>查看奖励 <span aria-hidden="true">→</span></button>
-              : <button type="button" className="button button--primary end-turn" disabled={state.status !== 'active'} aria-keyshortcuts="E Space" onClick={requestEnd}>结束回合 <span aria-hidden="true">→</span></button>}
+              : <button type="button" className="button button--primary end-turn" disabled={state.status !== 'active'} aria-keyshortcuts="E Space" onClick={requestEnd}>{state.parchmentPending ? '选取人皮纸' : '结束回合'} <span aria-hidden="true">→</span></button>}
           </div>
         </div>
         <div className="hand-scroller">
@@ -299,7 +335,7 @@ export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
               const restriction = getPlayRestriction(state, card)
               return (
                 <div
-                  className={`hand-slot${card === inspected && (forecast?.after ?? 0) >= 100 ? ' hand-slot--lethal' : ''}`}
+                  className={`hand-slot${card === inspected && forecast?.defeat ? ' hand-slot--lethal' : ''}`}
                   key={card.instanceId} style={style}
                   onMouseEnter={() => setHoveredId(card.instanceId)}
                   onMouseLeave={() => setHoveredId(null)}
@@ -312,9 +348,9 @@ export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
                   onBlur={() => setFocusedId(null)}
                 >
                   <CardView
-                    id={card.id} ready={card.id === 'bag' && !restriction} restriction={restriction}
+                    id={card.id} upgraded={card.upgraded} ready={card.id === 'bag' && !restriction} restriction={restriction}
                     shortcut={index < 9 ? index + 1 : undefined}
-                    onClick={() => onPlay(card.instanceId)}
+                    onClick={() => onAction({ type: 'playCard', instanceId: card.instanceId })}
                   />
                 </div>
               )
@@ -333,8 +369,19 @@ export function BattleView({ state, node, onPlay, onEnd, onReopenReward }: {
         <Modal title="现在可以关押" onClose={() => setConfirmEnd(false)}>
           <p className="modal__description">压制已满，手中的黄金裹尸袋可打出。要结束回合吗？</p>
           <div className="modal__actions">
-            <button type="button" className="button button--outline" onClick={() => { setConfirmEnd(false); onEnd() }}>仍然结束回合</button>
+            <button type="button" className="button button--outline" onClick={() => { setConfirmEnd(false); onAction({ type: 'endTurn' }) }}>仍然结束回合</button>
             <button type="button" className="button button--primary" onClick={() => setConfirmEnd(false)}>继续出牌</button>
+          </div>
+        </Modal>
+      )}
+      {state.parchmentPending && !parchmentHidden && (
+        <Modal title="人皮纸" kicker="遗物 / 抽牌堆顶" onClose={() => setParchmentHidden(true)} wide>
+          <p className="modal__description">选取一张加入手牌，其余保持原顺序。</p>
+          <div className="reward-grid">
+            {parchmentChoices(state).map(card => (
+              <CardView key={card.instanceId} id={card.id} upgraded={card.upgraded}
+                label={`选取${cardDefinition(card).name}`} onClick={() => onAction({ type: 'chooseParchment', instanceId: card.instanceId })} />
+            ))}
           </div>
         </Modal>
       )}

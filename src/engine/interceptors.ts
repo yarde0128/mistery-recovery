@@ -1,4 +1,5 @@
-import type { EnemyDefinition, RuleInterceptor } from './types'
+import { RELICS } from '../data/relics'
+import type { EnemyDefinition, RelicState, RuleInterceptor } from './types'
 
 const domain: RuleInterceptor = {
   id: 'domain',
@@ -7,7 +8,7 @@ const domain: RuleInterceptor = {
     if (action.type !== 'attack' || state.player.domainLevel < action.level) return
     return {
       cancel: true,
-      effects: [{ type: 'log', text: `鬼域偏移：第 ${state.player.domainLevel} 层抵消「${action.source}」。` }],
+      effects: [{ type: 'log', text: `鬼域偏移：第 ${state.player.domainLevel} 层抵消「${action.source}」。`, defense: 'domain' }],
     }
   },
 }
@@ -21,7 +22,7 @@ const candle: RuleInterceptor = {
       cancel: true,
       effects: [
         { type: 'adjustProtection', protection: 'candle', delta: -1 },
-        { type: 'log', text: `烛火庇护：抵消「${action.source}」的 ${action.damage} 点伤害。` },
+        { type: 'log', text: `烛火庇护：抵消「${action.source}」的 ${action.damage} 点伤害。`, defense: 'candle' },
       ],
     }
   },
@@ -55,12 +56,13 @@ const puppet: RuleInterceptor = {
       effects: [
         { type: 'adjustProtection', protection: 'puppet', delta: -1 },
         { type: 'restoreHp', amount: 10 },
-        { type: 'log', text: '替死娃娃承受了致命伤，肉体恢复至 10 HP。' },
+        { type: 'log', text: '替死娃娃承受了致命伤，肉体恢复至 10 HP。', defense: 'puppet' },
       ],
     }
   },
 }
 
-export function battleInterceptors(enemy: EnemyDefinition): readonly RuleInterceptor[] {
-  return [domain, candle, block, puppet, ...enemy.rules]
+export function battleInterceptors(enemy: EnemyDefinition, relics: readonly RelicState[]): readonly RuleInterceptor[] {
+  const relicRules = relics.flatMap(relic => RELICS[relic.id].rules ?? [])
+  return [domain, candle, block, puppet, ...enemy.rules, ...relicRules]
 }

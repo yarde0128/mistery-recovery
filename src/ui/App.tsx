@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
-import { CARD_LABELS, CARDS } from '../data/cards'
+import { CARD_LABELS, CARDS, cardDefinition } from '../data/cards'
 import { EVENTS } from '../data/events'
 import { BALANCE_RELIEF, BALANCE_THRESHOLD, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD } from '../data/ghosts'
 import { MAP_DEPTH } from '../engine/map'
 import { seedFromText } from '../engine/rng'
 import { applyRunCommand, createRun, getActiveNode } from '../engine/run'
-import type { CardId, CardKind, RunCommand, RunState } from '../engine/types'
+import type { CardId, CardKind, DeckCard, RunCommand, RunState } from '../engine/types'
 import { BattleView } from './BattleView'
-import { CardView } from './CardView'
+import { CardView, groupCards } from './CardView'
 import { Glyph, Modal } from './Controls'
 import type { GlyphName } from './Controls'
 import { EventModal, RewardModal } from './EventModal'
@@ -91,14 +91,10 @@ function Intro({ onStart }: { onStart: (seed: number) => void }) {
   )
 }
 
-function DeckModal({ deck, onClose }: { deck?: CardId[]; onClose: () => void }) {
+function DeckModal({ deck, onClose }: { deck?: DeckCard[]; onClose: () => void }) {
   const [filter, setFilter] = useState<CardKind | 'all'>('all')
-  const cards = useMemo(() => {
-    const counts = new Map<CardId, number>()
-    for (const id of deck ?? Object.keys(CARDS) as CardId[]) counts.set(id, (counts.get(id) ?? 0) + 1)
-    return [...counts].sort(([left], [right]) => Object.keys(CARDS).indexOf(left) - Object.keys(CARDS).indexOf(right))
-  }, [deck])
-  const visible = cards.filter(([id]) => filter === 'all' || CARDS[id].kind === filter)
+  const cards = useMemo(() => groupCards(deck ?? Object.keys(CARDS) as CardId[]), [deck])
+  const visible = cards.filter(({ card }) => filter === 'all' || cardDefinition(card).kind === filter)
   return (
     <Modal title={deck ? `当前牌组 · ${deck.length} 张` : '牌库'} onClose={onClose} wide>
       <div className="filter-bar" aria-label="筛选牌类">
@@ -107,7 +103,7 @@ function DeckModal({ deck, onClose }: { deck?: CardId[]; onClose: () => void }) 
           <button className="filter-button" type="button" key={kind} aria-pressed={filter === kind} onClick={() => setFilter(kind)}>{CARD_LABELS[kind]}</button>
         ))}
       </div>
-      {visible.length ? <div className="card-grid">{visible.map(([id, count]) => <CardView key={id} id={id} count={deck ? count : undefined} />)}</div>
+      {visible.length ? <div className="card-grid">{visible.map(({ key, card, count }) => <CardView key={key} {...card} count={deck ? count : undefined} />)}</div>
         : <p className="empty-state">牌组没有这种牌。</p>}
     </Modal>
   )
@@ -118,10 +114,11 @@ function RulesModal({ onClose }: { onClose: () => void }) {
     <Modal title="行动手册" onClose={onClose}>
       <dl className="manual">
         <div><dt>回合与手牌</dt><dd>每回合开始抽 5 张牌，行动点恢复为 3。未用手牌通常进入弃牌堆，保留牌留在手中。</dd></div>
-        <div><dt>压制与关押</dt><dd>厉鬼没有血条。压制满格后，厉鬼跳过常规袭击。此时花 1 AP 打出黄金裹尸袋，以结束战斗。</dd></div>
-        <div><dt>防御顺序</dt><dd>鬼域优先偏移袭击，随后是红鬼烛、常规防御和替死娃娃。红鬼烛挡下袭击时保留常规防御。鬼域回合末衰减 1 层。</dd></div>
+        <div><dt>压制与关押</dt><dd>压制满格时，厉鬼跳过常规袭击。此时打出黄金裹尸袋完成关押。</dd></div>
+        <div><dt>防御顺序</dt><dd>八音盒和替死草人先接管适用的袭击。随后依序结算鬼域、红鬼烛和常规防御。替死娃娃与鬼瓷保护致命伤。鬼域每回合末衰减 1 层。</dd></div>
         <div><dt>厉鬼复苏</dt><dd>复苏跨战斗保留。任一厉鬼达到 100% 即失败。双鬼差值不超过 {BALANCE_THRESHOLD}% 时各减 {BALANCE_RELIEF}%，差值达到 {IMBALANCE_THRESHOLD}% 时较高者加 {IMBALANCE_PENALTY}%。</dd></div>
         <div><dt>快捷键</dt><dd>1–9 出牌，E 或空格结束回合，D 打开或关闭牌组，L 折叠或展开日志，Esc 关闭弹窗。</dd></div>
+        <div><dt>路线与遗物</dt><dd>沿路线连线前进，精英战会掉落遗物。聚焦或悬停遗物可查看能力和代价。安全屋可选休整、镇定或升级一张牌。</dd></div>
       </dl>
     </Modal>
   )
@@ -180,8 +177,8 @@ export function App() {
   } else if ((state.phase === 'battle' || state.phase === 'reward') && state.battle) {
     view = <BattleView
       key={state.battle.seed} state={state.battle} node={node || undefined}
-      onPlay={instanceId => dispatch({ type: 'battleAction', action: { type: 'playCard', instanceId } })}
-      onEnd={() => dispatch({ type: 'battleAction', action: { type: 'endTurn' } })}
+      onAction={action => dispatch({ type: 'battleAction', action })}
+      runRelics={state.relics}
       onReopenReward={choiceHidden ? reopenChoice : undefined}
     />
   } else {

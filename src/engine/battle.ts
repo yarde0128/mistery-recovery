@@ -1,13 +1,17 @@
-import { CARDS } from '../data/cards'
-import { ENEMIES } from '../data/enemies'
+import { CARDS, cardCopy, cardDefinition } from '../data/cards'
+import { ENEMIES, STARVING_GROWTH_PERIOD, STARVING_RETREAT } from '../data/enemies'
 import {
   BALANCE_RELIEF, BALANCE_THRESHOLD, GHOSTS, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD,
 } from '../data/ghosts'
+import { MUSIC_BOX_TURNS, PORCELAIN_REVIVAL, RELICS } from '../data/relics'
 import { ActionQueue, MAX_ACTIONS_PER_QUEUE, MAX_TRIGGER_DEPTH } from './actions'
-import { isStunned } from './battle-state'
+import { defeatCause, hasRelic, highestRevival, isStunned } from './battle-state'
 import { battleInterceptors } from './interceptors'
-import { shuffle } from './rng'
-import type { BattleAction, BattleState, CardId, CardInstance, EnemyId, GhostState, Intent } from './types'
+import { randomFloat, shuffle } from './rng'
+import type {
+  BattleAction, BattleState, CardInstance, DamageDefense, DeckCard, Defeat, EnemyId, EnemyPhase,
+  GhostId, GhostState, Intent, RelicId, RelicState, RuleId,
+} from './types'
 
 export const AP_PER_TURN = 3
 export const DRAW_PER_TURN = 5
@@ -18,11 +22,15 @@ export { isStunned } from './battle-state'
 interface BattleSetup {
   seed: number
   enemy: EnemyId
-  deck: readonly CardId[]
+  deck: readonly DeckCard[]
   hp?: number
   maxHp?: number
   ghosts?: readonly GhostState[]
+  relics?: readonly RelicState[]
+  wardrobeDebt?: boolean
 }
+
+const NO_PLAYS: BattleState['plays'] = { conspicuous: 0, supernatural: 0, count: 0, lastKind: null }
 
 function copyBattle(state: BattleState): BattleState {
   return {
@@ -34,25 +42,28 @@ function copyBattle(state: BattleState): BattleState {
     discardPile: [...state.discardPile],
     exhaustPile: [...state.exhaustPile],
     plays: { ...state.plays },
+    relics: state.relics.map(relic => ({ ...relic })),
     battleLog: [...state.battleLog],
   }
 }
 
-function instantiate(state: BattleState, id: CardId): CardInstance {
+function instantiate(state: BattleState, card: DeckCard): CardInstance {
   const instanceId = `${state.seed.toString(36)}:${state.nextCardNumber}`
   state.nextCardNumber += 1
-  return { id, instanceId }
+  return { ...cardCopy(card), instanceId }
 }
 
 export function getIntent(state: Readonly<BattleState>): Intent {
-  const intents = ENEMIES[state.enemy.id].intents
+  const { intents, phaseIntents } = ENEMIES[state.enemy.id]
+  if (phaseIntents && state.enemy.phase) return phaseIntents[state.enemy.phase]
   const index = Math.max(0, state.turn - 1) % intents.length
   return intents[index]!
 }
 
 export function getPlayRestriction(state: Readonly<BattleState>, instance: CardInstance): string | null {
-  const card = CARDS[instance.id]
+  const card = cardDefinition(instance)
   if (state.status !== 'active') return '战斗已经结束'
+  if (state.parchmentPending) return '先选定人皮纸上的牌'
   if (card.cost === null) return '侵蚀牌无法主动打出'
   if (card.id === 'bag' && !isStunned(state)) return '压制未满，无法关押'
   const ghost = card.requiresGhost ?? card.revival?.id
@@ -61,17 +72,34 @@ export function getPlayRestriction(state: Readonly<BattleState>, instance: CardI
   return null
 }
 
-function checkDefeat(state: BattleState): void {
-  const revived = state.player.ghosts.find(ghost => ghost.revival >= 100)
-  if (revived) {
-    state.status = 'lost'
-    state.defeat = 'revival'
-    state.battleLog.push(`${GHOSTS[revived.id].name}达到 100% 复苏，驾驭失效。`)
-  } else if (state.player.hp <= 0) {
-    state.status = 'lost'
-    state.defeat = 'injury'
-    state.battleLog.push('肉体生命归零，死于灵异袭击。')
-  }
+function checkDefeat(state: BattleState, source: string): BattleAction[] {
+  const cause = defeatCause(state.player.hp, state.player.ghosts)
+  return cause ? [{ type: 'defeat', cause, source }] : []
+}
+
+export function getRelicRestriction(state: Readonly<BattleState>, id: RelicId): string | null {
+  if (state.status !== 'active') return '战斗已经结束'
+  const relic = state.relics.find(owned => owned.id === id)
+  if (!relic) return '未持有这件遗物'
+  const activation = RELICS[id].activate
+  if (!activation) return '被动遗物'
+  if (relic.spent) return '本场已发动'
+  if (state.parchmentPending) return '先选定人皮纸上的牌'
+  return activation.restriction?.(state) ?? null
+}
+
+export function parchmentChoices(state: Readonly<BattleState>): readonly CardInstance[] {
+  return state.parchmentPending ? state.drawPile.slice(-3).reverse() : []
+}
+
+function chooseParchment(state: BattleState, instanceId: string): void {
+  if (!parchmentChoices(state).some(card => card.instanceId === instanceId)) return
+  const index = state.drawPile.findIndex(card => card.instanceId === instanceId)
+  const [card] = state.drawPile.splice(index, 1)
+  if (!card) return
+  state.hand.push(card)
+  state.parchmentPending = false
+  state.battleLog.push(`人皮纸选取「${cardDefinition(card).name}」，其余牌按原序留在堆顶。`)
 }
 
 function drawCards(state: BattleState, action: Extract<BattleAction, { type: 'draw' }>): BattleAction[] {
@@ -99,7 +127,7 @@ function playCard(state: BattleState, instanceId: string): BattleAction[] {
   const index = state.hand.findIndex(card => card.instanceId === instanceId)
   const instance = state.hand[index]
   if (!instance) return []
-  const card = CARDS[instance.id]
+  const card = cardDefinition(instance)
   const restriction = getPlayRestriction(state, instance)
   if (restriction || card.cost === null) {
     state.battleLog.push(`「${card.name}」：${restriction ?? '无法打出'}。`)
@@ -110,6 +138,8 @@ function playCard(state: BattleState, instanceId: string): BattleAction[] {
   state.hand.splice(index, 1)
   const destination = card.trait === 'exhaust' ? state.exhaustPile : state.discardPile
   destination.push(instance)
+  state.plays.count += 1
+  state.plays.lastKind = card.kind
   if (!card.quiet) state.plays.conspicuous += 1
   if (card.kind === 'SUPERNATURAL') state.plays.supernatural += 1
   state.battleLog.push(`打出「${card.name}」〔${card.cost} AP〕${card.trait === 'exhaust' ? '，本场消耗' : ''}。`)
@@ -126,7 +156,7 @@ function playCard(state: BattleState, instanceId: string): BattleAction[] {
   return effects
 }
 
-function applyRevival(state: BattleState, action: Extract<BattleAction, { type: 'changeRevival' }>): void {
+function applyRevival(state: BattleState, action: Extract<BattleAction, { type: 'changeRevival' }>): BattleAction[] {
   const results: string[] = []
   for (const change of action.changes) {
     const ghost = state.player.ghosts.find(current => current.id === change.id)
@@ -136,7 +166,7 @@ function applyRevival(state: BattleState, action: Extract<BattleAction, { type: 
     results.push(`${GHOSTS[ghost.id].name} ${previous}% → ${ghost.revival}%`)
   }
   if (results.length) state.battleLog.push(`${action.source}：${results.join('，')}。`)
-  checkDefeat(state)
+  return checkDefeat(state, action.source)
 }
 
 function balanceGhosts(state: BattleState, equalize: boolean): BattleAction[] {
@@ -184,14 +214,16 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
       state.drawPile = pile
       state.rng = nextRng
       state.battleLog.push(`遭遇「${ENEMIES[state.enemy.id].name}」。`)
-      checkDefeat(state)
-      return [{ type: 'startTurn' }]
+      return [...checkDefeat(state, '战斗开局'), { type: 'battleOpened' }, { type: 'startTurn' }]
     }
+    case 'battleOpened':
+      return
     case 'startTurn':
       state.turn += 1
       state.player.ap = AP_PER_TURN
       state.player.block = 0
-      state.plays = { conspicuous: 0, supernatural: 0 }
+      state.previousTurnLastKind = state.plays.lastKind
+      state.plays = { ...NO_PLAYS }
       state.battleLog.push(`第 ${state.turn} 回合开始，行动点恢复至 ${AP_PER_TURN}。`)
       return [{ type: 'draw', count: DRAW_PER_TURN }]
     case 'playCard':
@@ -199,55 +231,70 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
     case 'cardPlayed':
       return [{ type: 'resolveCard', card: action.card }]
     case 'resolveCard':
-      return CARDS[action.card.id].effect(state).map(effect => effect.type === 'draw'
+      return cardDefinition(action.card).effect(state).map(effect => effect.type === 'draw'
         ? { ...effect, excludeInstanceId: action.card.instanceId }
         : effect)
     case 'draw':
       return drawCards(state, action)
     case 'extraDraw':
     case 'afterEnemyIntent':
+    case 'pollutionSpent':
       return
     case 'endTurn':
       state.battleLog.push(`第 ${state.turn} 回合结算。`)
       return [
         { type: 'corruptHand' }, { type: 'enemyIntent' }, { type: 'afterEnemyIntent' },
         { type: 'balanceGhosts' }, { type: 'discardHand' }, { type: 'changeDomain', delta: -1 },
-        { type: 'startTurn' },
+        { type: 'tickMusicBox' }, { type: 'startTurn' },
       ]
     case 'corruptHand':
-      return state.hand.filter(card => card.id === 'corruption')
+      return state.hand.filter(card => CARDS[card.id].pollutionRevival !== undefined)
         .map(card => ({ type: 'resolveCurse', instanceId: card.instanceId }))
     case 'resolveCurse': {
       const cardIndex = state.hand.findIndex(card => card.instanceId === action.instanceId)
       const card = state.hand[cardIndex]
-      if (card?.id !== 'corruption') return
+      if (!card) return
+      const definition = CARDS[card.id]
+      const pollution = definition.pollutionRevival
+      if (!pollution) return
       state.hand.splice(cardIndex, 1)
       state.exhaustPile.push(card)
-      state.battleLog.push('手中的「灵异侵蚀」发作，随后消耗。')
-      return [{ type: 'increaseHighestRevival', amount: 6, source: '灵异侵蚀' }]
+      state.battleLog.push(`手中的「${definition.name}」发作，随后消耗。`)
+      return [
+        { type: 'increaseHighestRevival', amount: pollution.amount, source: definition.name },
+        { type: 'pollutionSpent', id: pollution.id },
+      ]
     }
-    case 'addCorruption':
-      state.discardPile.push(instantiate(state, 'corruption'))
-      state.generatedCorruptions += 1
-      state.battleLog.push('1 张「灵异侵蚀」进入弃牌堆。')
+    case 'addPollution': {
+      state[action.into].push(instantiate(state, action.id))
+      if (action.id === 'corruption') state.generatedCorruptions += 1
+      else state.generatedAshes += 1
+      const label = action.into === 'drawPile' ? '抽牌堆' : '弃牌堆'
+      state.battleLog.push(`1 张「${CARDS[action.id].name}」进入${label}。`)
       return
+    }
     case 'discardHand':
       state.discardPile.push(...state.hand.filter(card => CARDS[card.id].trait !== 'retain'))
       state.hand = state.hand.filter(card => CARDS[card.id].trait === 'retain')
       return
     case 'changeRevival':
-      applyRevival(state, action)
-      return
+      return applyRevival(state, action)
     case 'increaseHighestRevival': {
-      const highest = state.player.ghosts.reduce<GhostState | undefined>(
-        (best, ghost) => !best || ghost.revival > best.revival ? ghost : best, undefined,
-      )
+      const highest = highestRevival(state.player.ghosts)
       if (highest) {
         return [{
           type: 'changeRevival', changes: [{ id: highest.id, delta: action.amount }], source: action.source,
         }]
       }
       return
+    }
+    case 'randomRevival': {
+      const ghosts = state.player.ghosts.filter(ghost => ghost.revival < 100)
+      if (ghosts.length === 0) return
+      const [roll, next] = randomFloat(state.rng)
+      state.rng = next
+      const ghost = ghosts[Math.floor(roll * ghosts.length)]!
+      return [{ type: 'changeRevival', changes: [{ id: ghost.id, delta: action.amount }], source: action.source }]
     }
     case 'balanceGhosts':
       return balanceGhosts(state, false)
@@ -256,6 +303,10 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
     case 'changeBlock':
       state.player.block = Math.max(0, state.player.block + action.delta)
       if (action.delta > 0) state.battleLog.push(`获得 ${action.delta} 点常规防御。`)
+      return
+    case 'gainAp':
+      state.player.ap += action.amount
+      state.battleLog.push(`获得 ${action.amount} AP，本回合剩余 ${state.player.ap} AP。`)
       return
     case 'changeDomain': {
       const previous = state.player.domainLevel
@@ -294,13 +345,20 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
       state.battleLog.push(`敌方意图「${intent.name}」：${intent.level} 层，${intent.damage} 伤害。`)
       return [{ type: 'attack', level: intent.level, damage: intent.damage, source: intent.name }]
     }
+    case 'advanceEnemyPhase': {
+      const phase = state.enemy.phase
+      if (phase === undefined || phase === 4) return
+      const next: EnemyPhase = phase === 1 ? 2 : phase === 2 ? 3 : 4
+      state.enemy.phase = next
+      state.battleLog.push(`${action.source}，饿死鬼进入第 ${next} 阶段。`)
+      return
+    }
     case 'attack':
       return [{ type: 'damageHp', amount: action.damage, source: action.source }]
     case 'damageHp':
       state.player.hp = Math.max(0, state.player.hp - action.amount)
       state.battleLog.push(`「${action.source}」造成 ${action.amount} 点伤害，剩余 ${state.player.hp} HP。`)
-      checkDefeat(state)
-      return
+      return checkDefeat(state, action.source)
     case 'restoreHp':
       state.player.hp = Math.min(state.player.maxHp, action.amount)
       return
@@ -310,15 +368,83 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
         state.battleLog.push(`黄金封口。「${ENEMIES[state.enemy.id].name}」已关押。`)
       }
       return
+    case 'defeat':
+      state.status = 'lost'
+      state.defeat = action.cause.reason
+      if (action.cause.reason === 'revival') {
+        state.battleLog.push(`${GHOSTS[action.cause.ghostId].name}达到 100% 复苏，驾驭失效。`)
+      } else {
+        state.player.hp = 0
+        state.battleLog.push(`肉体生命归零，死于「${action.source}」。`)
+      }
+      return
+    case 'saveWithPorcelain': {
+      if (!hasRelic(state.relics, 'porcelain')) return
+      state.relics = state.relics.filter(relic => relic.id !== 'porcelain')
+      const cause = action.cause
+      let outcome = '保留 1 HP'
+      if (cause.reason === 'injury') state.player.hp = 1
+      else {
+        const ghost = state.player.ghosts.find(entry => entry.id === cause.ghostId)
+        if (ghost) ghost.revival = PORCELAIN_REVIVAL
+        outcome = `${GHOSTS[cause.ghostId].name}复苏降至 ${PORCELAIN_REVIVAL}%`
+      }
+      return [
+        { type: 'log', text: `鬼瓷碎裂，${outcome}。`, defense: 'porcelain' },
+        ...checkDefeat(state, '鬼瓷碎裂后的复苏'),
+      ]
+    }
+    case 'activateRelic': {
+      const relic = RELICS[action.id]
+      if (!relic.activate || getRelicRestriction(state, action.id)) return
+      return [{ type: 'spendRelic', id: action.id }, ...relic.activate.effects]
+    }
+    case 'spendRelic': {
+      const relic = state.relics.find(owned => owned.id === action.id)
+      if (!relic) return
+      relic.spent = true
+      state.battleLog.push(`发动遗物「${RELICS[action.id].name}」，本场已用。`)
+      return
+    }
+    case 'peekParchment':
+      state.parchmentPending = true
+      state.battleLog.push('人皮纸翻开了抽牌堆顶，请选择一张。')
+      return
+    case 'chooseParchment':
+      chooseParchment(state, action.instanceId)
+      return
+    case 'startMusicBox':
+      state.musicBoxTurns = MUSIC_BOX_TURNS
+      state.battleLog.push(`八音盒开启，余 ${MUSIC_BOX_TURNS} 回合庇护。`)
+      return
+    case 'tickMusicBox':
+      if (state.musicBoxTurns === 0) return
+      state.musicBoxTurns -= 1
+      if (state.musicBoxTurns > 0) {
+        state.battleLog.push(`八音盒庇护还剩 ${state.musicBoxTurns} 回合。`)
+        return
+      }
+      state.battleLog.push('八音盒庇护归零，必死诅咒随即触发。')
+      return [{ type: 'defeat', cause: { reason: 'injury' }, source: '八音盒诅咒' }]
+    case 'setWardrobeDebt':
+      state.wardrobeDebt = action.owed
+      return
     case 'log':
       state.battleLog.push(action.text)
   }
 }
 
-function settle(state: BattleState, action: BattleAction): void {
+function settle(
+  state: BattleState, action: BattleAction,
+  observe?: (action: BattleAction, state: Readonly<BattleState>) => void,
+): void {
   const queue = new ActionQueue<BattleState, BattleAction>({
-    reduce: reduceBattle,
-    rules: battleInterceptors(ENEMIES[state.enemy.id]),
+    reduce(draft, step) {
+      const followups = reduceBattle(draft, step)
+      observe?.(step, draft)
+      return followups
+    },
+    rules: battleInterceptors(ENEMIES[state.enemy.id], state.relics),
     isTerminal: draft => draft.status !== 'active',
     onLimit(draft, limit) {
       draft.guardTriggered = true
@@ -343,17 +469,20 @@ export function createBattle(setup: BattleSetup): BattleState {
     enemy: {
       id: enemy.id, suppression: 0, maxSuppression: enemy.maxSuppression,
       rules: enemy.rules.map(rule => ({ id: rule.id, revealed: false })),
+      phase: enemy.phaseIntents ? 1 : undefined,
     },
     drawPile: [], hand: [], discardPile: [], exhaustPile: [],
-    plays: { conspicuous: 0, supernatural: 0 }, battleLog: [],
-    generatedCorruptions: 0, guardTriggered: false,
+    plays: { ...NO_PLAYS }, previousTurnLastKind: null, battleLog: [],
+    relics: (setup.relics ?? []).map(relic => ({ id: relic.id, spent: false })),
+    wardrobeDebt: setup.wardrobeDebt ?? false, musicBoxTurns: 0, parchmentPending: false,
+    generatedCorruptions: 0, generatedAshes: 0, guardTriggered: false,
   }
   settle(state, { type: 'setup', deck: setup.deck })
   return state
 }
 
 export function applyBattleAction(previous: BattleState, action: BattleAction): BattleState {
-  if (previous.status !== 'active') return previous
+  if (previous.status !== 'active' || (previous.parchmentPending && action.type === 'endTurn')) return previous
   const next = copyBattle(previous)
   settle(next, action)
   return next
@@ -362,20 +491,73 @@ export function applyBattleAction(previous: BattleState, action: BattleAction): 
 interface IncomingIntentPreview {
   damage: number
   blocked: number
-  defense: 'inactive' | 'stunned' | 'domain' | 'candle' | 'puppet' | null
+  defense: 'inactive' | 'stunned' | DamageDefense | null
+}
+
+function simulateSettlement(state: BattleState, action: BattleAction) {
+  const after = copyBattle(state)
+  const knownRules = new Set<RuleId>()
+  const peaks = new Map(state.player.ghosts.map(ghost => [ghost.id, ghost.revival]))
+  const defenses: DamageDefense[] = []
+  settle(after, action, (step, draft) => {
+    if (step.type === 'triggerRule' && state.enemy.rules.some(rule => rule.id === step.id && rule.revealed)) {
+      knownRules.add(step.id)
+    }
+    if (step.type === 'changeRevival') {
+      draft.player.ghosts.forEach(ghost => {
+        if (ghost.revival > (peaks.get(ghost.id) ?? 0)) peaks.set(ghost.id, ghost.revival)
+      })
+    }
+    if (step.type === 'log' && step.defense) defenses.push(step.defense)
+  })
+  return {
+    after, knownRules: [...knownRules], peaks, defense: defenses.at(-1) ?? null,
+    hpLoss: Math.max(0, state.player.hp - after.player.hp),
+    porcelainShatters: hasRelic(state.relics, 'porcelain') && !hasRelic(after.relics, 'porcelain'),
+  }
 }
 
 export function previewIncomingIntent(state: BattleState): IncomingIntentPreview {
   if (state.status !== 'active') return { damage: 0, blocked: 0, defense: 'inactive' }
   if (isStunned(state)) return { damage: 0, blocked: 0, defense: 'stunned' }
 
-  const before = state.player
-  const { player: after } = applyBattleAction(state, { type: 'enemyIntent' })
-  const blocked = before.block - after.block
-  if (after.candle < before.candle) return { damage: 0, blocked, defense: 'candle' }
-  if (after.puppet < before.puppet) {
-    return { damage: Math.max(0, before.hp - after.hp), blocked, defense: 'puppet' }
+  const { after, defense, hpLoss } = simulateSettlement(state, { type: 'enemyIntent' })
+  return { damage: hpLoss, blocked: state.player.block - after.player.block, defense }
+}
+
+export interface PlayPreview {
+  hpLoss: number
+  defense: DamageDefense | null
+  defeat: Defeat | null
+  knownRules: readonly RuleId[]
+  porcelainShatters: boolean
+  revival: readonly { ghostId: GhostId; initial: number; peak: number; final: number }[]
+}
+
+export function previewCardPlay(state: BattleState, instance: CardInstance): PlayPreview | null {
+  if (getPlayRestriction(state, instance) || !state.hand.some(card => card.instanceId === instance.instanceId)) return null
+  const { after, knownRules, peaks, defense, hpLoss, porcelainShatters } =
+    simulateSettlement(state, { type: 'playCard', instanceId: instance.instanceId })
+  const revival = state.player.ghosts.flatMap(ghost => {
+    const peak = peaks.get(ghost.id) ?? ghost.revival
+    const final = after.player.ghosts.find(entry => entry.id === ghost.id)?.revival ?? ghost.revival
+    return peak > ghost.revival ? [{ ghostId: ghost.id, initial: ghost.revival, peak, final }] : []
+  })
+  return { hpLoss, defense, defeat: after.defeat, knownRules, porcelainShatters, revival }
+}
+
+export function previewTurnEnd(state: BattleState) {
+  if (state.status !== 'active' || state.parchmentPending) return null
+  const { after, knownRules, hpLoss, porcelainShatters } = simulateSettlement(state, { type: 'endTurn' })
+  return { phase: after.enemy.phase, hpLoss, defeat: after.defeat, knownRules, porcelainShatters }
+}
+
+export function getEnemyPhaseDetails(state: Readonly<BattleState>) {
+  const phase = state.enemy.phase
+  if (phase === undefined) return null
+  return {
+    phase,
+    roundsUntilGrowth: phase < 4 ? STARVING_GROWTH_PERIOD - (Math.max(0, state.turn - 1) % STARVING_GROWTH_PERIOD) : null,
+    retreat: phase === 4 ? STARVING_RETREAT : 0,
   }
-  if (blocked === 0 && after.hp === before.hp) return { damage: 0, blocked, defense: 'domain' }
-  return { damage: getIntent(state).damage - blocked, blocked, defense: null }
 }
