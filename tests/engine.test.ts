@@ -7,7 +7,7 @@ import { randomFloat, seedFromText, shuffle } from '../src/engine/rng'
 import { applyRunCommand, createRun } from '../src/engine/run'
 import type { BattleAction, BattleState, CardId, DeckCard, GhostState } from '../src/engine/types'
 import { randomRunCommand } from './run-bot'
-import { REPLAY_SEED, REPLAY_STEPS, replayCommand, runBeforeNode } from './v12-replay'
+import { REPLAY_SEED, REPLAY_STEPS, replayCommand, runBeforeNode } from './v13-replay'
 
 function duel(deck: readonly CardId[], enemy: BattleState['enemy']['id'] = 'knock', ghosts?: GhostState[], hp?: number) {
   return createBattle({ deck, seed: 2026, enemy, ghosts, hp })
@@ -331,23 +331,25 @@ describe('核心战斗', () => {
 })
 
 describe('整局推进', () => {
-  it('八层路线在 100 个种子下保持连通，含两次精英与可重放的 Boss 轮换', () => {
+  it('十层路线在 100 个种子下保持连通，含两次精英与可重放的 Boss 轮换', () => {
     const bosses = new Set<string>()
     const openers = new Set<string>()
     for (let seed = 0; seed < 100; seed += 1) {
       const map = generateMap(seed)
       expect(map).toEqual(generateMap(seed))
-      expect(map.layers.map(layer => layer.length)).toEqual([1, 2, 2, 2, 2, 2, 1, 1])
+      expect(map.layers.map(layer => layer.length)).toEqual([1, 2, 2, 2, 2, 2, 1, 1, 1, 1])
       const start = map.layers[0]?.[0]
-      const boss = map.layers[7]?.[0]
+      const boss = map.layers.at(-1)?.[0]
       if (start?.kind !== 'battle' || boss?.kind !== 'battle') throw new Error('路线缺少起点或终局')
       openers.add(start.enemy)
       bosses.add(boss.enemy)
-      expect(map.layers[6]?.[0]?.name).toBe('战前安全屋')
+      expect(map.layers[6]?.[0]).toMatchObject({ id: 'radio', kind: 'battle', enemy: 'echo' })
+      expect(map.layers[7]?.[0]).toMatchObject({ id: 'vault', kind: 'shop' })
+      expect(map.layers[8]?.[0]?.name).toBe('战前安全屋')
       const elites = map.layers.slice(2, 6).flat().filter(node => node.kind === 'elite')
       expect(elites.map(node => node.enemy).sort()).toEqual(['painting', 'scissors'])
       expect(new Set(map.layers.flat().map(node => node.kind))).toEqual(new Set(['battle', 'elite', 'event', 'shop', 'supply']))
-      for (let floor = 0; floor < 7; floor += 1) {
+      for (let floor = 0; floor < map.layers.length - 1; floor += 1) {
         const current = map.layers[floor]!
         const successors = map.layers[floor + 1]!
         const valid = new Set(successors.map(node => node.id))
@@ -390,15 +392,30 @@ describe('整局推进', () => {
     expect(state.gold).toBe(32)
     expect(state.ghosts[0]?.revival).toBe(8)
     expect(state.deck.filter(card => cardCopy(card).id === 'corruption')).toHaveLength(1)
-    state = applyRunCommand({ ...state, completed: runBeforeNode('night-market').completed }, { type: 'enterNode', id: 'night-market' })
+    expect(availableNodes(state)).toEqual(['radio'])
+    state = applyRunCommand(state, { type: 'enterNode', id: 'radio' })
+    const sequence = [
+      'end', 'bullet', 'domain', 'gaze', 'end', 'observe', 'sneak', 'bullet', 'breathe',
+      'end', 'observe', 'observe', 'gaze', 'bullet', 'gaze', 'end', 'bag',
+    ]
+    for (const step of sequence) {
+      const card = state.battle?.hand.find(entry => entry.id === step)
+      const action = step === 'end' ? { type: 'endTurn' } as const
+        : { type: 'playCard', instanceId: card!.instanceId } as const
+      state = applyRunCommand(state, { type: 'battleAction', action })
+    }
+    expect(state.phase).toBe('reward')
+    state = applyRunCommand(state, { type: 'skipReward' })
+    expect(state.gold).toBe(56)
+    state = applyRunCommand(state, { type: 'enterNode', id: 'vault' })
     const offer = state.supply?.offers[0]
     if (!offer) throw new Error('交易点没有报价')
     state = applyRunCommand(state, { type: 'buyCard', id: offer.id })
     state = applyRunCommand(state, { type: 'buyCard', id: offer.id })
-    expect(state.gold).toBe(32 - offer.price)
+    expect(state.gold).toBe(56 - offer.price)
     state = applyRunCommand(state, { type: 'useSupply', service: 'purge' })
     expect(state.deck.map(cardCopy).map(card => card.id)).not.toContain('corruption')
-    expect(state.gold).toBe(26 - offer.price)
+    expect(state.gold).toBe(50 - offer.price)
   })
 
   it('安全屋包扎只恢复 12 HP，并锁定其它整备', () => {
@@ -472,23 +489,25 @@ describe('整局推进', () => {
     expect(new Set(availableNodes(next))).toEqual(new Set(['clinic', 'cache']))
   })
 
-  it('正常操作经过精英与升级、完成八层并关押饿死鬼', () => {
+  it('正常操作经过精英与升级、完成十层并关押饿死鬼', () => {
     let state = createRun(REPLAY_SEED)
     let boss: BattleState['enemy']['id'] | undefined
     for (const step of REPLAY_STEPS) {
       state = applyRunCommand(state, replayCommand(state, step))
       if (state.activeNodeId === 'gate' && state.battle) boss = state.battle.enemy.id
       if (state.activeNodeId === 'elite-5' && state.phase === 'reward') {
-        expect(state.relics.map(relic => relic.id)).toEqual(['music-box', 'straw-man'])
+        expect(state.relics.map(relic => relic.id)).toEqual(['straw-man'])
         expect(state.rewards).toHaveLength(3)
       }
     }
     expect(boss).toBe('starving')
-    expect(state.completed).toEqual(['school', 'clinic', 'shadow', 'bus', 'elite-5', 'night-market', 'station', 'gate'])
-    expect(state.deck[13]).toEqual({ id: 'headless', upgraded: true })
+    expect(state.completed).toEqual(['school', 'clinic', 'shadow', 'bus', 'elite-5', 'post', 'radio', 'vault', 'station', 'gate'])
+    expect(state.relics.map(relic => relic.id)).toEqual(['straw-man', 'music-box'])
+    expect(state.ghosts.map(ghost => ghost.id)).toEqual(['eye', 'rope'])
+    expect(state.deck[14]).toEqual({ id: 'seal', upgraded: true })
     expect(state.ending).toEqual({ won: true })
-    expect(state.hp).toBe(22)
-    expect(state.gold).toBe(106)
+    expect(state.hp).toBe(6)
+    expect(state.gold).toBe(88)
   })
 })
 
@@ -505,7 +524,7 @@ function verifyPiles(battle: BattleState, deck: readonly DeckCard[]) {
   if (battle.guardTriggered) throw new Error(`战斗 ${battle.seed} 触发了队列保护`)
 }
 
-describe('八层随机合法 Bot 压测', () => {
+describe('十层随机合法 Bot 压测', () => {
   it('1000 局远征保持牌区守恒、无死循环且通关率达标', () => {
     let wins = 0
     let actions = 0
@@ -533,11 +552,11 @@ describe('八层随机合法 Bot 压测', () => {
       }
       expect(state.phase, `远征 ${seed} 超过 500 步`).toBe('ending')
       if (state.ending?.won) {
-        expect(state.completed).toHaveLength(8)
+        expect(state.completed).toHaveLength(10)
         wins += 1
       }
     }
-    expect(reached.size).toBe(6)
+    expect(reached.size).toBe(7)
     expect(wins / 1000).toBeGreaterThanOrEqual(.18)
     expect(wins / 1000).toBeLessThanOrEqual(.35)
     console.info(`完整远征压测：1000 局 / ${battles} 场战斗 / ${actions} 动作 / ${wins} 胜 ${1000 - wins} 负`)

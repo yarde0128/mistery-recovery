@@ -1,4 +1,4 @@
-import { CARDS, cardCopy, cardDefinition } from '../data/cards'
+import { CARDS, canUseCard, cardCopy, cardDefinition } from '../data/cards'
 import { ENEMIES, STARVING_GROWTH_PERIOD, STARVING_RETREAT } from '../data/enemies'
 import {
   BALANCE_RELIEF, BALANCE_THRESHOLD, GHOSTS, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD,
@@ -7,6 +7,7 @@ import { MUSIC_BOX_TURNS, PORCELAIN_REVIVAL, RELICS } from '../data/relics'
 import { ActionQueue, MAX_ACTIONS_PER_QUEUE, MAX_TRIGGER_DEPTH } from './actions'
 import { defeatCause, hasRelic, highestRevival, isStunned } from './battle-state'
 import { battleInterceptors } from './interceptors'
+import { castBonuses, detox, lockCard, settleBinding } from './puzzles'
 import { randomFloat, shuffle } from './rng'
 import type {
   BattleAction, BattleState, CardInstance, DamageDefense, DeckCard, Defeat, EnemyId, EnemyPhase,
@@ -28,6 +29,7 @@ interface BattleSetup {
   ghosts?: readonly GhostState[]
   relics?: readonly RelicState[]
   wardrobeDebt?: boolean
+  solo?: boolean
 }
 
 const NO_PLAYS: BattleState['plays'] = { conspicuous: 0, supernatural: 0, count: 0, lastKind: null }
@@ -42,6 +44,8 @@ function copyBattle(state: BattleState): BattleState {
     discardPile: [...state.discardPile],
     exhaustPile: [...state.exhaustPile],
     plays: { ...state.plays },
+    locked: [...state.locked], castThisTurn: [...state.castThisTurn],
+    tainted: [...state.tainted], surged: [...state.surged],
     relics: state.relics.map(relic => ({ ...relic })),
     battleLog: [...state.battleLog],
   }
@@ -66,8 +70,8 @@ export function getPlayRestriction(state: Readonly<BattleState>, instance: CardI
   if (state.parchmentPending) return '先选定人皮纸上的牌'
   if (card.cost === null) return '侵蚀牌无法主动打出'
   if (card.id === 'bag' && !isStunned(state)) return '压制未满，无法关押'
-  const ghost = card.requiresGhost ?? card.revival?.id
-  if (ghost && !state.player.ghosts.some(current => current.id === ghost)) return '尚未驾驭对应厉鬼'
+  if (state.locked.includes(instance.instanceId)) return '鬼手锁定至回合末'
+  if (!canUseCard(card, state.player.ghosts)) return card.requiresPair ? '需要驾驭双鬼' : '尚未驾驭对应厉鬼'
   if (state.player.ap < card.cost) return '行动点不足'
   return null
 }
@@ -224,12 +228,17 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
       state.player.block = 0
       state.previousTurnLastKind = state.plays.lastKind
       state.plays = { ...NO_PLAYS }
+      state.castThisTurn = []
+      state.itemPlayed = false
+      state.locked = []
       state.battleLog.push(`第 ${state.turn} 回合开始，行动点恢复至 ${AP_PER_TURN}。`)
       return [{ type: 'draw', count: DRAW_PER_TURN }]
     case 'playCard':
       return playCard(state, action.instanceId)
     case 'cardPlayed':
-      return [{ type: 'resolveCard', card: action.card }]
+      return [{ type: 'castBonuses', card: action.card }, { type: 'resolveCard', card: action.card }]
+    case 'castBonuses':
+      return castBonuses(state, action.card)
     case 'resolveCard':
       return cardDefinition(action.card).effect(state).map(effect => effect.type === 'draw'
         ? { ...effect, excludeInstanceId: action.card.instanceId }
@@ -330,13 +339,33 @@ function reduceBattle(state: BattleState, action: BattleAction): readonly Battle
       }
       return
     }
+    case 'addSeal':
+      state.seals += action.amount
+      state.battleLog.push(`获得 ${action.amount} 层封锁，剩余 ${state.seals} 层。`)
+      return
+    case 'bind':
+      state.binding += action.amount
+      state.battleLog.push(`积攒 ${action.amount} 点束缚，当前共 ${state.binding} 点。`)
+      return
+    case 'settleBinding':
+      return settleBinding(state, false)
+    case 'lockCard':
+      return lockCard(state)
+    case 'detox':
+      return detox(state, action.amount)
     case 'revealRule':
       revealRule(state)
       return
     case 'triggerRule':
       revealRule(state, action)
+      if (state.seals > 0) {
+        state.seals -= 1
+        state.battleLog.push(`封锁抵消了本次规律，剩余 ${state.seals} 层。`)
+        return
+      }
       return action.effects
     case 'enemyIntent': {
+      if (state.binding) return [...settleBinding(state, true), { type: 'enemyIntent' }]
       if (isStunned(state)) {
         state.battleLog.push('厉鬼短暂死机，常规袭击取消。')
         return
@@ -472,7 +501,9 @@ export function createBattle(setup: BattleSetup): BattleState {
       phase: enemy.phaseIntents ? 1 : undefined,
     },
     drawPile: [], hand: [], discardPile: [], exhaustPile: [],
-    plays: { ...NO_PLAYS }, previousTurnLastKind: null, battleLog: [],
+    plays: { ...NO_PLAYS }, previousTurnLastKind: null,
+    solo: setup.solo ?? false, seals: 0, binding: 0, locked: [],
+    castThisTurn: [], itemPlayed: false, tainted: [], surged: [], battleLog: [],
     relics: (setup.relics ?? []).map(relic => ({ id: relic.id, spent: false })),
     wardrobeDebt: setup.wardrobeDebt ?? false, musicBoxTurns: 0, parchmentPending: false,
     generatedCorruptions: 0, generatedAshes: 0, guardTriggered: false,
@@ -519,13 +550,18 @@ function simulateSettlement(state: BattleState, action: BattleAction) {
 
 export function previewIncomingIntent(state: BattleState): IncomingIntentPreview {
   if (state.status !== 'active') return { damage: 0, blocked: 0, defense: 'inactive' }
-  if (isStunned(state)) return { damage: 0, blocked: 0, defense: 'stunned' }
+  if (isStunned(state) && !state.binding) return { damage: 0, blocked: 0, defense: 'stunned' }
 
   const { after, defense, hpLoss } = simulateSettlement(state, { type: 'enemyIntent' })
-  return { damage: hpLoss, blocked: state.player.block - after.player.block, defense }
+  return { damage: hpLoss, blocked: state.player.block - after.player.block, defense: isStunned(after) ? 'stunned' : defense }
 }
 
 export interface PlayPreview {
+  suppression: number
+  seals: number
+  binding: number
+  lockedCard?: CardInstance['id']
+  newPollution: number
   hpLoss: number
   defense: DamageDefense | null
   defeat: Defeat | null
@@ -543,7 +579,13 @@ export function previewCardPlay(state: BattleState, instance: CardInstance): Pla
     const final = after.player.ghosts.find(entry => entry.id === ghost.id)?.revival ?? ghost.revival
     return peak > ghost.revival ? [{ ghostId: ghost.id, initial: ghost.revival, peak, final }] : []
   })
-  return { hpLoss, defense, defeat: after.defeat, knownRules, porcelainShatters, revival }
+  return {
+    hpLoss, defense, defeat: after.defeat, knownRules, porcelainShatters, revival,
+    suppression: after.enemy.suppression - state.enemy.suppression,
+    seals: after.seals - state.seals, binding: after.binding - state.binding,
+    newPollution: after.generatedCorruptions - state.generatedCorruptions,
+    lockedCard: after.hand.find(card => after.locked.includes(card.instanceId) && !state.locked.includes(card.instanceId))?.id,
+  }
 }
 
 export function previewTurnEnd(state: BattleState) {

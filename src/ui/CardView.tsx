@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import { CARD_LABELS, cardCopy, cardDefinition } from '../data/cards'
+import { GhostMark } from './GhostMark'
 import { GHOSTS } from '../data/ghosts'
 import type { CardCopy, CardId, CardKind, DeckCard } from '../engine/types'
 
@@ -14,6 +15,7 @@ interface CardProps {
   id: CardId
   onClick?: () => void
   restriction?: string | null
+  warning?: string
   ready?: boolean
   count?: number
   label?: string
@@ -33,9 +35,10 @@ export function groupCards(deck: readonly DeckCard[]) {
   return [...groups.values()]
 }
 
-export function CardView({ id, upgraded = false, onClick, restriction, ready = false, count, label, shortcut }: CardProps) {
+export function CardView({ id, upgraded = false, onClick, restriction, warning, ready = false, count, label, shortcut }: CardProps) {
   const card = cardDefinition({ id, upgraded })
   const details = useId()
+  const ghost = card.revival?.id ?? card.requiresGhost
   const style = CARD_STYLE[card.kind]
   const classes = `card card--${style}${restriction ? ' card--locked' : ''}${ready ? ' card--ready' : ''}${upgraded ? ' card--upgraded' : ''}`
   const content = (
@@ -46,12 +49,16 @@ export function CardView({ id, upgraded = false, onClick, restriction, ready = f
         {count !== undefined && <span className="card__count">×{count}</span>}
         {shortcut !== undefined && <kbd className="card__shortcut" aria-hidden="true">{shortcut}</kbd>}
       </span>
-      <span className="card__art" aria-hidden="true"><i /></span>
+      <span className="card__art" aria-hidden="true">
+        {ghost && ghost !== 'eye' ? <GhostMark id={ghost} /> : <i />}
+      </span>
       <span className="card__content" id={details}>
+        {warning && <span className="card__warning">{warning}</span>}
         <strong className="card__name">{card.name}</strong>
         <span className="card__description">{card.description}</span>
         <span className="card__tags">
           {card.revival && <span className="card__revival">{GHOSTS[card.revival.id].name} +{card.revival.amount}%</span>}
+          {!card.revival && card.requiresGhost && <span>{GHOSTS[card.requiresGhost].name}</span>}
           {card.trait && <span>{card.trait === 'retain' ? '保留' : '消耗'}</span>}
         </span>
       </span>

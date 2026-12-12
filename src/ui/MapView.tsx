@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { CSSProperties } from 'react'
-import { GHOSTS } from '../data/ghosts'
+import { GHOSTS, revivalStage } from '../data/ghosts'
 import { availableNodes, MAP_DEPTH } from '../engine/map'
 import type { MapNode, RunState } from '../engine/types'
 import { Glyph } from './Controls'
@@ -110,6 +110,12 @@ export function MapRoute({ state, onEnter }: { state: RunState; onEnter?: (id: s
   const route = useRef<HTMLElement>(null)
 
   useEffect(() => {
+    if (!matchMedia('(max-width: 720px)').matches) return
+    const target = route.current?.querySelector('.map-node--current, .map-node--open')
+    target?.scrollIntoView({ block: 'nearest' })
+  }, [state.completed.length])
+
+  useEffect(() => {
     if (!onEnter) return
     function selectNode(event: KeyboardEvent) {
       const key = shortcutKey(event)
@@ -137,7 +143,7 @@ export function MapRoute({ state, onEnter }: { state: RunState; onEnter?: (id: s
 
   const layout = { '--map-depth': MAP_DEPTH, '--map-step': `${100 / MAP_DEPTH}%` } as CSSProperties
   return (
-    <section ref={route} style={layout} className="route-panel panel" aria-label="八层分支路线">
+    <section ref={route} style={layout} className="route-panel panel" aria-label={`${MAP_DEPTH} 层分支路线`}>
       <div className="map-layer-labels" aria-hidden="true">
         {state.map.layers.map((_, index) => (
           <span key={index} className={index === state.completed.length ? 'map-layer--current' : ''}>
@@ -172,8 +178,9 @@ export function RunVitals({ state }: { state: RunState }) {
       <div className="run-vitals" aria-label="远征资源">
         <span><Glyph name="cross" /><b>{player?.hp ?? state.hp}</b><small> / {state.maxHp} HP</small></span>
         <span><Glyph name="coin" /><b>{state.gold}</b><small> 黄金</small></span>
+        {state.solo && <span>独行</span>}
         {(player?.ghosts ?? state.ghosts).map(ghost => (
-          <span key={ghost.id}><Glyph name="eye" /><small>{GHOSTS[ghost.id].name}</small><b>{ghost.revival}%</b></span>
+          <span key={ghost.id}><Glyph name="eye" /><small>{GHOSTS[ghost.id].name}</small><b>{ghost.revival}%</b><small>{revivalStage(ghost.revival).name}</small></span>
         ))}
       </div>
       <RelicStrip relics={state.relics} wardrobeDebt={state.wardrobeDebt} />

@@ -1,5 +1,5 @@
-export type GhostId = 'eye' | 'shadow'
-export type EnemyId = 'knock' | 'infant' | 'warden' | 'painting' | 'scissors' | 'starving'
+export type GhostId = 'eye' | 'shadow' | 'hand' | 'rope'
+export type EnemyId = 'knock' | 'infant' | 'warden' | 'painting' | 'scissors' | 'starving' | 'echo'
 export type RuleId = 'third-play' | 'empty-hand' | 'extra-draw' | 'numbers' | 'ashes' | 'repetition' | 'growth'
 export type EnemyPhase = 1 | 2 | 3 | 4
 export type CardKind = 'ACTION' | 'SUPERNATURAL' | 'GOLD_ITEM' | 'CORRUPTION'
@@ -7,6 +7,9 @@ export type PollutionId = 'corruption' | 'ash'
 export type CardId =
   | 'observe' | 'sneak' | 'evacuate' | 'breathe'
   | 'gaze' | 'domain' | 'stack' | 'erode' | 'headless' | 'balance'
+  | 'palm' | 'touch' | 'grip' | 'trace'
+  | 'knot' | 'weave' | 'tighten' | 'release'
+  | 'breach' | 'detox' | 'brace' | 'seal' | 'reserve' | 'iris' | 'offset'
   | 'bullet' | 'bag' | 'candle' | 'puppet' | 'cleaver' | PollutionId
 
 export type RelicId = 'parchment' | 'music-box' | 'porcelain' | 'wardrobe' | 'straw-man' | 'compass'
@@ -75,6 +78,14 @@ export interface BattleState {
   discardPile: CardInstance[]
   exhaustPile: CardInstance[]
   plays: { conspicuous: number; supernatural: number; count: number; lastKind: CardKind | null }
+  solo: boolean
+  seals: number
+  binding: number
+  locked: string[]
+  castThisTurn: GhostId[]
+  itemPlayed: boolean
+  tainted: GhostId[]
+  surged: GhostId[]
   previousTurnLastKind: CardKind | null
   relics: RelicState[]
   wardrobeDebt: boolean
@@ -92,6 +103,7 @@ export type BattleAction =
   | { type: 'startTurn' }
   | { type: 'playCard'; instanceId: string }
   | { type: 'cardPlayed'; card: CardInstance }
+  | { type: 'castBonuses'; card: CardInstance }
   | { type: 'resolveCard'; card: CardInstance }
   | { type: 'draw'; count: number; extra?: boolean; excludeInstanceId?: string }
   | { type: 'extraDraw' }
@@ -111,6 +123,11 @@ export type BattleAction =
   | { type: 'changeDomain'; delta: number }
   | { type: 'adjustProtection'; protection: 'candle' | 'puppet'; delta: number }
   | { type: 'suppress'; amount: number }
+  | { type: 'addSeal'; amount: number }
+  | { type: 'bind'; amount: number }
+  | { type: 'settleBinding' }
+  | { type: 'lockCard' }
+  | { type: 'detox'; amount: number }
   | { type: 'revealRule' }
   | { type: 'triggerRule'; id: RuleId; effects: readonly BattleAction[] }
   | { type: 'enemyIntent' }
@@ -176,6 +193,7 @@ export interface CardDefinition {
   trait?: 'retain' | 'exhaust'
   quiet?: boolean
   requiresGhost?: GhostId
+  requiresPair?: boolean
   revival?: { id: GhostId; amount: number }
   pollutionRevival?: { id: PollutionId; amount: number }
   effect: (state: Readonly<BattleState>) => readonly BattleAction[]
@@ -223,7 +241,8 @@ export type RunEffect =
   | { type: 'earnRelic' }
   | { type: 'earnGold'; amount: number }
   | { type: 'addCard'; id: CardId }
-  | { type: 'bindShadow' }
+  | { type: 'bindGhost'; id: Exclude<GhostId, 'eye'> }
+  | { type: 'goSolo' }
 
 export interface EventChoice {
   id: string
@@ -240,7 +259,7 @@ export interface EventDefinition {
 }
 
 export type RestService = 'bandage' | 'stabilize'
-export type SupplyService = 'cache' | 'purge' | RestService
+export type SupplyService = 'cache' | 'purge' | 'relic' | RestService
 
 export type RunAction = RunEffect
   | { type: 'enterNode'; id: string }
@@ -252,12 +271,13 @@ export type RunAction = RunEffect
   | { type: 'buyCard'; id: CardId }
   | { type: 'useSupply'; service: SupplyService }
   | { type: 'upgradeCard'; index: number }
+  | { type: 'removeCard'; index: number }
   | { type: 'leaveSupply' }
   | { type: 'completeNode' }
 
 export type RunCommand = Extract<RunAction, {
   type: 'enterNode' | 'battleAction' | 'chooseEvent' | 'chooseReward'
-    | 'skipReward' | 'buyCard' | 'useSupply' | 'upgradeCard' | 'leaveSupply'
+    | 'skipReward' | 'buyCard' | 'useSupply' | 'upgradeCard' | 'removeCard' | 'leaveSupply'
 }>
 
 export interface SupplyOffer {
@@ -269,7 +289,7 @@ export interface SupplyOffer {
 export interface SupplyState {
   id: SupplyId
   offers: SupplyOffer[]
-  used: Array<'cache' | 'purge'>
+  used: Array<'cache' | 'purge' | 'relic' | 'remove'>
   restChoice: RestService | 'upgrade' | null
 }
 
@@ -277,6 +297,7 @@ export interface RunState {
   seed: number
   rng: number
   phase: 'map' | 'battle' | 'event' | 'supply' | 'reward' | 'ending'
+  solo: boolean
   map: RunMap
   completed: string[]
   activeNodeId: string | null

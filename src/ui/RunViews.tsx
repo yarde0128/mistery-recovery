@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { CARDS, canUpgradeCard, cardCopy } from '../data/cards'
+import { CARDS, cardDefinition, canUpgradeCard, cardCopy } from '../data/cards'
 import { ENEMIES } from '../data/enemies'
 import { SUPPLY_RULES } from '../data/events'
 import { MAP_DEPTH } from '../engine/map'
-import { getActiveNode } from '../engine/run'
+import { availableRelics, canRemoveCard, getActiveNode } from '../engine/run'
 import type { CardCopy, RunCommand, RunState } from '../engine/types'
 import { CardView } from './CardView'
 import { Glyph, Modal } from './Controls'
@@ -43,10 +43,13 @@ function UpgradePicker({ options, onChoose, onClose }: {
 }
 
 export function SupplyView({ state, dispatch }: { state: RunState; dispatch: (action: RunCommand) => void }) {
+  const [removing, setRemoving] = useState<number | null>(null)
   const [upgradeOpen, setUpgradeOpen] = useState(false)
   const supply = state.supply
   if (!supply) return null
   const node = getActiveNode(state)
+  const vault = node?.id === 'vault'
+  const removable = state.deck.flatMap((card, index) => canRemoveCard(card) ? [index] : [])
   const cache = supply.id === 'cache'
   const curseCount = state.deck.filter(card => cardCopy(card).id === 'corruption').length
   const purgeUsed = supply.used.includes('purge')
@@ -78,6 +81,26 @@ export function SupplyView({ state, dispatch }: { state: RunState; dispatch: (ac
               <div><h3>移除侵蚀</h3><p>牌组中有 {curseCount} 张侵蚀。</p></div>
               <button className="button button--outline" type="button" disabled={cannotPurge} onClick={() => dispatch({ type: 'useSupply', service: 'purge' })}>{purgeUsed ? '已移除' : `${SUPPLY_RULES.purgePrice} 黄金移除`}</button>
             </div>
+            {vault && <>
+              <div className="service-row">
+                <Glyph name="layers" />
+                <div><h3>精简牌组</h3><p>移除一张牌，关押牌和污染牌除外。</p></div>
+                <button type="button" className="button button--outline"
+                  disabled={supply.used.includes('remove') || !removable.length || state.gold < SUPPLY_RULES.removePrice}
+                  onClick={() => setRemoving(removable[0]!)}>
+                  {supply.used.includes('remove') ? '已精简' : `${SUPPLY_RULES.removePrice} 黄金选牌`}
+                </button>
+              </div>
+              <div className="service-row">
+                <Glyph name="eye" />
+                <div><h3>封存遗物</h3><p>随机获得一件未持有的遗物。</p></div>
+                <button type="button" className="button button--outline"
+                  disabled={supply.used.includes('relic') || !availableRelics(state).length || state.gold < SUPPLY_RULES.relicPrice}
+                  onClick={() => dispatch({ type: 'useSupply', service: 'relic' })}>
+                  {supply.used.includes('relic') ? '已购入' : `${SUPPLY_RULES.relicPrice} 黄金购买`}
+                </button>
+              </div>
+            </>}
           </section>
           <section className="panel stock-panel">
             <div className="panel-heading"><span className="mini-mark">金</span><h2>黄金商店</h2></div>
@@ -123,6 +146,24 @@ export function SupplyView({ state, dispatch }: { state: RunState; dispatch: (ac
         <span aria-live="polite">{state.lastMessage}</span>
         <button className="button button--primary" type="button" onClick={() => dispatch({ type: 'leaveSupply' })}>返回路线 <span aria-hidden="true">→</span></button>
       </div>
+      {removing !== null && state.deck[removing] && (
+        <Modal title="精简牌组" kicker="黄金库房 / 本局永久移除" onClose={() => setRemoving(null)}>
+          <label className="upgrade-picker">
+            <span>选择要移除的牌</span>
+            <select value={removing} onChange={event => setRemoving(Number(event.target.value))}>
+              {removable.map(index => <option key={index} value={index}>{cardDefinition(state.deck[index]!).name}</option>)}
+            </select>
+          </label>
+          <p className="modal__description">{cardDefinition(state.deck[removing]).description}</p>
+          <div className="modal__actions">
+            <button className="button button--quiet" type="button" onClick={() => setRemoving(null)}>取消</button>
+            <button className="button button--primary" type="button" onClick={() => {
+              dispatch({ type: 'removeCard', index: removing })
+              setRemoving(null)
+            }}>花费 {SUPPLY_RULES.removePrice} 黄金移除</button>
+          </div>
+        </Modal>
+      )}
       {upgradeOpen && (
         <UpgradePicker options={upgradeOptions} onClose={() => setUpgradeOpen(false)} onChoose={index => {
           dispatch({ type: 'upgradeCard', index })

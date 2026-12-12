@@ -153,6 +153,15 @@ export const ENEMIES: Record<EnemyId, EnemyDefinition> = {
     ],
     rules: [repetition],
   },
+  echo: {
+    id: 'echo', name: '回声鬼', subtitle: '旧广播室 / 双重规律', maxSuppression: 36, gold: 24,
+    intents: [
+      { name: '试音', level: 1, damage: 6 },
+      { name: '走廊杂音', level: 1, damage: 8 },
+      { name: '循环广播', level: 2, damage: 11 },
+    ],
+    rules: [thirdPlay, repetition],
+  },
   starving: {
     id: 'starving', name: '饿死鬼', subtitle: '终局 / 饥荒封锁', maxSuppression: 66, gold: 34,
     intents: [STARVING_INTENTS[1]],

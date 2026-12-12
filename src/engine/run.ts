@@ -1,7 +1,7 @@
-import { CARDS, canUpgradeCard, cardCopy, cardDefinition, REWARD_POOL, SHADOW_CARDS, SHOP_POOL, STARTER_DECK } from '../data/cards'
+import { CARDS, canUpgradeCard, canUseCard, cardCopy, cardDefinition, REWARD_POOL, SHOP_POOL, STARTER_DECK } from '../data/cards'
 import { ENEMIES } from '../data/enemies'
 import { EVENTS, SUPPLY_RULES } from '../data/events'
-import { GHOSTS } from '../data/ghosts'
+import { BIND_REVIVAL, GHOSTS, PUZZLES } from '../data/ghosts'
 import { PORCELAIN_REVIVAL, RELIC_IDS, RELICS } from '../data/relics'
 import { ActionQueue } from './actions'
 import { applyBattleAction, createBattle, STARTING_MAX_HP } from './battle'
@@ -16,7 +16,7 @@ export function createRun(seed: number): RunState {
     seed: normalized, rng: normalized, phase: 'map', map: generateMap(normalized),
     completed: [], activeNodeId: null, hp: STARTING_MAX_HP, maxHp: STARTING_MAX_HP, gold: 8,
     deck: [...STARTER_DECK], ghosts: [{ id: 'eye', revival: 0 }], battle: null,
-    relics: [], porcelainShattered: false, wardrobeDebt: false,
+    solo: false, relics: [], porcelainShattered: false, wardrobeDebt: false,
     supply: null, rewards: [], ending: null, lastMessage: '',
   }
 }
@@ -38,10 +38,7 @@ function copyRun(state: RunState): RunState {
 }
 
 function randomCards(state: RunState, pool: readonly CardId[], count: number): CardId[] {
-  const candidates = pool.filter(id => {
-    const ghost = CARDS[id].requiresGhost ?? CARDS[id].revival?.id
-    return !ghost || state.ghosts.some(current => current.id === ghost)
-  })
+  const candidates = pool.filter(id => canUseCard(CARDS[id], state.ghosts))
   const [ordered, nextRng] = shuffle(candidates, state.rng)
   state.rng = nextRng
   return ordered.slice(0, count)
@@ -75,7 +72,7 @@ function enterNode(state: RunState, id: string): RunAction[] | void {
     state.battle = createBattle({
       seed: Math.floor(value * 4294967296), enemy: node.enemy,
       hp: state.hp, maxHp: state.maxHp, ghosts: state.ghosts, deck: state.deck,
-      relics: state.relics, wardrobeDebt: state.wardrobeDebt,
+      relics: state.relics, wardrobeDebt: state.wardrobeDebt, solo: state.solo,
     })
     state.phase = 'battle'
     syncBattleRelics(state, state.battle)
@@ -121,9 +118,24 @@ function settleBattle(state: RunState): RunAction[] {
   return effects
 }
 
+export function availableRelics(state: Readonly<RunState>) {
+  return RELIC_IDS.filter(id => !hasRelic(state.relics, id) && (id !== 'porcelain' || !state.porcelainShattered))
+}
+
+export function canRemoveCard(card: RunState['deck'][number]) {
+  return cardCopy(card).id !== 'bag' && cardDefinition(card).kind !== 'CORRUPTION'
+}
+
 function useSupply(state: RunState, service: SupplyService): RunAction[] {
   const supply = state.supply
   if (state.phase !== 'supply' || !supply) return []
+  if (service === 'relic') {
+    if (state.activeNodeId !== 'vault' || supply.used.includes('relic')
+      || state.gold < SUPPLY_RULES.relicPrice || !availableRelics(state).length) return []
+    supply.used.push(service)
+    state.lastMessage = '库房交易完成。'
+    return [{ type: 'earnGold', amount: -SUPPLY_RULES.relicPrice }, { type: 'earnRelic' }]
+  }
   if (service === 'cache') {
     if (supply.id !== 'cache' || supply.used.includes(service)) return []
     supply.used.push(service)
@@ -210,6 +222,16 @@ function reduceRun(state: RunState, action: RunAction): readonly RunAction[] | v
     }
     case 'useSupply':
       return useSupply(state, action.service)
+    case 'removeCard': {
+      const card = state.deck[action.index]
+      if (state.phase !== 'supply' || state.activeNodeId !== 'vault' || !state.supply
+        || state.supply.used.includes('remove') || state.gold < SUPPLY_RULES.removePrice
+        || !card || !canRemoveCard(card)) return
+      state.supply.used.push('remove')
+      state.deck.splice(action.index, 1)
+      state.lastMessage = `已从牌组移除「${cardDefinition(card).name}」。`
+      return [{ type: 'earnGold', amount: -SUPPLY_RULES.removePrice }]
+    }
     case 'upgradeCard': {
       const card = state.deck[action.index]
       if (state.phase !== 'supply' || state.supply?.id !== 'station' || state.supply.restChoice !== null
@@ -230,7 +252,7 @@ function reduceRun(state: RunState, action: RunAction): readonly RunAction[] | v
       state.gold += action.amount
       return
     case 'earnRelic': {
-      const candidates = RELIC_IDS.filter(id => !hasRelic(state.relics, id) && (id !== 'porcelain' || !state.porcelainShattered))
+      const candidates = availableRelics(state)
       if (candidates.length === 0) return
       const [roll, next] = randomFloat(state.rng)
       state.rng = next
@@ -260,10 +282,15 @@ function reduceRun(state: RunState, action: RunAction): readonly RunAction[] | v
     case 'addCard':
       state.deck.push(action.id)
       return
-    case 'bindShadow':
-      if (state.ghosts.some(ghost => ghost.id === 'shadow')) return
-      state.ghosts.push({ id: 'shadow', revival: 12 })
-      return SHADOW_CARDS.map(id => ({ type: 'addCard', id }))
+    case 'goSolo':
+      if (state.ghosts.length !== 1 || state.solo) return
+      state.solo = true
+      return [{ type: 'addCard', id: 'seal' }]
+    case 'bindGhost':
+      if (state.ghosts.length !== 1 || state.solo) return
+      state.ghosts.push({ id: action.id, revival: BIND_REVIVAL })
+      state.lastMessage += `解锁「${PUZZLES[action.id].name}」，已加入 3 张专属牌。`
+      return PUZZLES[action.id].cards.map(id => ({ type: 'addCard', id }))
   }
 }
 

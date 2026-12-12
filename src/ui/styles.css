@@ -1062,3 +1062,128 @@ p { line-height: 1.65; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* 灵异拼图 */
+.briefing > h2 small { font: 400 11px "Archive Sans", sans-serif; color: var(--gold); }
+.contracts, .contract-cards { display: grid; gap: 10px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.contract {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 10px 0 12px;
+  border: 1px solid #46504c;
+  border-radius: 4px;
+  background: linear-gradient(175deg, #1e2b2a, #141c1c);
+  color: var(--muted);
+  transition: background-color .15s, border-color .15s;
+}
+.contract strong { font: 700 16px var(--display); color: var(--text); letter-spacing: .08em; }
+.contract small { font-size: 11px; }
+.contract:hover { border-color: var(--teal); }
+.contract[aria-pressed="true"] {
+  color: var(--gold);
+  border-color: #ceb17a;
+  background: radial-gradient(ellipse at top, #504530, #27251e);
+  box-shadow: inset 0 -2px #c5a46d;
+}
+.ghost-mark { width: 100%; height: 100%; color: #bdb2cb; }
+.ghost-mark--hand { color: #eea18d; }
+.ghost-mark--rope { color: #97cabb; }
+.ghost-mark--solo { color: #e6c28b; }
+.contract .ghost-mark { height: clamp(45px, 7vw, 83px); margin-block: 4px; }
+.card__art:has(.ghost-mark) { background: radial-gradient(ellipse, #372f2c, #111717); }
+.contract-detail { margin-top: 15px; color: #d6d6c9; font-size: 13px; }
+.contract-detail > p + p { color: var(--gold); }
+.contract-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 12px; }
+.contract-cards > div { background: var(--panel-deep); border-left: 2px solid #807259; padding: 9px 11px; }
+.contract-cards strong { font: 700 14px var(--display); }
+.contract-cards small { margin-left: 8px; color: var(--red); white-space: nowrap; }
+.contract-cards p { font-size: 12px; margin-top: 4px; color: var(--muted); }
+.stage-row { display: grid; grid-template-columns: 81px 1fr; gap: 8px; margin-top: 6px; }
+.stage-row b, .ghost-name .ghost-stage { color: var(--gold); }
+.ghost-name .ghost-stage { font-size: 10px; }
+.fighter__ghost--danger .ghost-stage, .hand-controls__title .danger-hint { color: var(--red); }
+.puzzle-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line); font-size: 10px; color: var(--muted); }
+.puzzle-status b { font: 700 12px var(--display); color: var(--gold); }
+.enemy__visual--echo .enemy__image i { background: url("/art/echo.svg") center 42% / cover; }
+@media (min-width: 721px) {
+  .map-node { gap: 4px; padding: 7px 5px; justify-content: center; }
+  .map-node__status, .map-node kbd { position: absolute; top: -8px; right: 2px; margin: 0; background: #252723; }
+  .map-node__copy { text-align: center; }
+  .modal .map-node { padding-inline: 1px; }
+  .modal .map-node__copy strong { font-size: 12px; }
+}
+@media (min-width: 721px) and (max-width: 1199px) {
+  .map-node__glyph { display: none; }
+  .map-node { padding-inline: 1px; }
+  .map-node__copy strong { font-size: 12px; }
+}
+@media (max-width: 720px) {
+  .map-board, .modal .map-board { height: calc(78px * var(--map-depth)); }
+  .contracts { gap: 5px; }
+  .contract { padding: 3px 0 9px; }
+  .contract strong { font-size: 13px; }
+  .contract small { font-size: 10px; }
+  .contract-cards { grid-template-columns: 1fr; gap: 5px; }
+  .contract-cards > div { padding: 5px 9px; }
+  .contract-cards p { margin-top: 1px; }
+  .contract-detail { margin-top: 10px; }
+  .event-story { font-size: 13px; padding-block: 8px; }
+}
+@media (max-width: 380px) {
+  .map-node { padding-inline: 2px; gap: 3px; }
+  .map-node__glyph { display: none; }
+  .contract strong { font-size: 12px; letter-spacing: 0; }
+}
+.touch-hint { display: none; }
+@media (hover: none), (max-width: 480px) {
+  .touch-hint { display: inline; }
+  .keys-hint { display: none; }
+}
+@media (max-width: 480px) {
+  .battle-heading { gap: 4px; margin-bottom: 6px; }
+  .battle-location strong { font-size: 14px; }
+  .battle-toolbar { gap: 4px; }
+  .battle-toolbar .relic-strip { flex: 1; }
+  .enemy__visual { padding: 10px 12px; min-height: 136px; gap: 6px; }
+  .enemy__copy h2 { font-size: 26px; margin: 1px 0 4px; }
+  .enemy__rules { padding: 5px 8px 7px; }
+  .rules-label { margin-bottom: 4px; }
+  .rule { min-height: 40px; gap: 4px; padding: 3px 5px; }
+  .fighter { display: grid; grid-template-columns: minmax(0, .88fr) minmax(0, 1.12fr); gap: 5px 10px; padding: 9px; }
+  .fighter .panel-heading, .fighter__ghosts h3 { display: none; }
+  .fighter__health { grid-column: 1; grid-row: 1; margin: 0; }
+  .fighter__resources { grid-column: 1; grid-row: 2; margin: 0; padding-block: 5px; align-self: start; }
+  .fighter__resources .ap-pips { gap: 3px; flex-wrap: wrap; }
+  .fighter__resources .ap-pips i { width: 5px; height: 5px; }
+  .fighter__ghosts { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+  .fighter__ghost .stat-title { flex-wrap: wrap; gap: 1px; }
+  .fighter .stat-title strong { font-size: 13px; }
+  .fighter__ghost:last-child { margin-bottom: 0; }
+  .puzzle-status, .active-protections { grid-column: 1 / -1; margin: 0; padding-top: 2px; }
+  .active-protections { justify-content: end; }
+  .hand-panel { margin-top: 7px; }
+  .hand-controls { padding: 6px; gap: 5px; }
+  .hand-controls__title { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hand-cards { padding-block: 8px; min-height: 188px; }
+  .hand-slot { width: 119px; }
+  .hand-slot .card__art { height: 35px; }
+}
+@media (max-width: 360px) {
+  .hand-controls__actions, .piles { gap: 3px; }
+  .end-turn { padding-inline: 6px; margin: 0; }
+  .pile-button { padding-inline: 4px; }
+  .shop-offers { grid-template-columns: 1fr; }
+}
+
+.card__warning {
+  position: absolute;
+  z-index: 1;
+  inset: 36px 6px auto;
+  padding: 4px 1px;
+  font-size: 11px;
+  text-align: center;
+  background: #4b211ded;
+  color: #ffd8c8;
+  border: 1px solid var(--red);
+}

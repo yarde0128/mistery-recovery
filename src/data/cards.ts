@@ -1,4 +1,5 @@
-import type { BattleAction, BattleState, CardCopy, CardDefinition, CardId, CardKind, DeckCard } from '../engine/types'
+import { PUZZLE_CARDS, PUZZLE_IDS, puzzleCards } from './puzzle-cards'
+import type { BattleAction, BattleState, CardCopy, CardDefinition, CardId, CardKind, DeckCard, GhostState } from '../engine/types'
 
 const draw = (count = 1): BattleAction => ({ type: 'draw', count, extra: true })
 
@@ -19,6 +20,7 @@ export const CARD_LABELS: Record<CardKind, string> = {
 }
 
 export const CARDS: Record<CardId, CardDefinition> = {
+  ...PUZZLE_CARDS,
   observe: {
     id: 'observe', name: '观察线索', kind: 'ACTION', cost: 1,
     description: '揭示 1 条杀人规律，抽 1 张牌。',
@@ -122,7 +124,9 @@ function upgrade(id: CardId, changes: Partial<CardDefinition>): CardDefinition {
   return { ...CARDS[id], ...changes, name: `${CARDS[id].name}+` }
 }
 
+const puzzleUpgrades = puzzleCards(true)
 const UPGRADES: Partial<Record<CardId, CardDefinition>> = {
+  ...Object.fromEntries(PUZZLE_IDS.map(id => [id, upgrade(id, puzzleUpgrades[id])])),
   observe: upgrade('observe', {
     description: '揭示 1 条杀人规律，抽 2 张牌。',
     effect: () => [{ type: 'revealRule' }, draw(2)],
@@ -204,11 +208,18 @@ export const STARTER_DECK: readonly CardId[] = [
   'domain', 'observe', 'bullet', 'bullet', 'bag',
 ]
 
-export const SHADOW_CARDS: readonly CardId[] = ['erode', 'headless', 'balance']
-
 export const REWARD_POOL: readonly CardId[] = [
+  ...PUZZLE_IDS,
   'observe', 'sneak', 'evacuate', 'gaze', 'domain', 'stack',
   'bullet', 'candle', 'puppet', 'cleaver', 'erode', 'headless', 'balance',
 ]
 
-export const SHOP_POOL: readonly CardId[] = ['candle', 'puppet', 'bullet', 'cleaver', 'domain', 'stack', 'headless', 'balance']
+export const SHOP_POOL: readonly CardId[] = [
+  ...PUZZLE_IDS,
+  'candle', 'puppet', 'bullet', 'cleaver', 'domain', 'stack', 'headless', 'balance',
+]
+
+export function canUseCard(card: CardDefinition, ghosts: readonly GhostState[]) {
+  const required = card.requiresGhost ?? card.revival?.id
+  return (!required || ghosts.some(ghost => ghost.id === required)) && (!card.requiresPair || ghosts.length === 2)
+}

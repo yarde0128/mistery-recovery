@@ -7,7 +7,7 @@ import {
 import { randomFloat } from '../src/engine/rng'
 import { applyRunCommand } from '../src/engine/run'
 import type { BattleState, CardId, DeckCard, EnemyId, GhostState, RelicId } from '../src/engine/types'
-import { runBeforeNode } from './v12-replay'
+import { runBeforeNode } from './v13-replay'
 
 const RELIC_DECK: readonly DeckCard[] = ['observe', 'gaze', 'bullet', 'domain', 'sneak', 'bag', 'evacuate', 'breathe', 'bullet']
 
@@ -126,7 +126,9 @@ describe('灵异遗物', () => {
     expect(start.relics).toHaveLength(1)
     const saved = play(start, 'gaze')
     expect(saved.player.ghosts[0]?.revival).toBe(85)
-    expect(saved.enemy.suppression).toBe(5)
+    expect(saved.enemy.suppression).toBe(11) // 5 点基础压制与 85% 失控阶段的 6 点加成
+    expect(saved.generatedCorruptions).toBe(1)
+    expect(saved.player.hp).toBe(38)
     expect(saved.relics).toEqual([])
   })
 

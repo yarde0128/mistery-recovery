@@ -2,12 +2,15 @@ import { canUpgradeCard, cardCopy, cardDefinition } from '../src/data/cards'
 import { applyBattleAction, getPlayRestriction, getRelicRestriction, parchmentChoices } from '../src/engine/battle'
 import { availableNodes, findNode } from '../src/engine/map'
 import { randomFloat } from '../src/engine/rng'
-import { getActiveNode } from '../src/engine/run'
+import { SUPPLY_RULES } from '../src/data/events'
+import { availableRelics, getActiveNode } from '../src/engine/run'
 import type { BattleCommand, BattleState, CardId, RunCommand, RunState } from '../src/engine/types'
 
 type Option<T> = { move: T; value: number }
 
 const CARD_VALUE: Partial<Record<CardId, number>> = {
+  grip: 8, touch: 7, palm: 6, trace: 6, knot: 7, weave: 8, tighten: 8, release: 6,
+  seal: 7, iris: 6, brace: 7, offset: 5, reserve: 6, breach: 7, detox: 3,
   headless: 9, bullet: 8, stack: 7, candle: 7, puppet: 7,
   erode: 6, cleaver: 5, gaze: 3, balance: 4, domain: 4, sneak: 4, evacuate: 4,
 }
@@ -71,6 +74,7 @@ function battleMove(state: BattleState, seed: number): [BattleCommand, number] {
       + 1.22 * (after.player.hp - state.player.hp) + .97 * defended
       + .85 * (after.player.ap - state.player.ap)
       + .8 * (after.hand.length - state.hand.length)
+      + .74 * (after.binding - state.binding) + 1.8 * (after.seals - state.seals)
       + armed + revivalCost(state) - revivalCost(after)
       + .3 * (after.player.domainLevel - state.player.domainLevel)
       + .7 * (after.exhaustPile.length - state.exhaustPile.length)
@@ -111,7 +115,9 @@ export function randomRunCommand(state: RunState, seed: number): [RunCommand, nu
     if (node.event === 'shadow') {
       return sample([
         { move: { type: 'chooseEvent', id: 'take-shadow' }, value: 9 },
-        { move: { type: 'chooseEvent', id: 'seal-shadow' }, value: state.hp <= 11 ? 8 : 1 },
+        { move: { type: 'chooseEvent', id: 'take-hand' }, value: 9 },
+        { move: { type: 'chooseEvent', id: 'take-rope' }, value: 9 },
+        { move: { type: 'chooseEvent', id: 'seal-shadow' }, value: state.hp <= 11 ? 11 : 8 },
       ], seed)
     }
     if (node.event === 'bus') {
@@ -139,6 +145,15 @@ export function randomRunCommand(state: RunState, seed: number): [RunCommand, nu
     if (supply.id === 'cache') {
       if (!supply.used.includes('cache')) return [{ type: 'useSupply', service: 'cache' }, seed]
       const options: Option<RunCommand>[] = [{ move: { type: 'leaveSupply' }, value: 5 }]
+      if (state.activeNodeId === 'vault' && !supply.used.includes('relic')
+        && state.gold >= SUPPLY_RULES.relicPrice && availableRelics(state).length) {
+        options.push({ move: { type: 'useSupply', service: 'relic' }, value: 11 })
+      }
+      const removeIndex = state.deck.findIndex(card => card === 'observe')
+      if (state.activeNodeId === 'vault' && !supply.used.includes('remove')
+        && state.gold >= SUPPLY_RULES.removePrice && removeIndex >= 0) {
+        options.push({ move: { type: 'removeCard', index: removeIndex }, value: 6 })
+      }
       if (!supply.offers.some(offer => offer.bought)) {
         supply.offers.filter(offer => offer.price <= state.gold).forEach(offer => options.push({
           move: { type: 'buyCard', id: offer.id }, value: CARD_VALUE[offer.id] ?? 1,

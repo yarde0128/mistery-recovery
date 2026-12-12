@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 480" fill="none">
+  <defs>
+    <radialGradient id="light" cx=".64" cy=".4" r=".62">
+      <stop stop-color="#aec7b3"/><stop offset=".45" stop-color="#506e67"/><stop offset="1" stop-color="#121c21"/>
+    </radialGradient>
+    <linearGradient id="wood" x2=".7" y2="1">
+      <stop stop-color="#52594d"/><stop offset=".36" stop-color="#31382e"/><stop offset="1" stop-color="#121a1c"/>
+    </linearGradient>
+    <radialGradient id="cone">
+      <stop stop-color="#060e11"/><stop offset=".78" stop-color="#151d1b"/>
+      <stop offset=".92" stop-color="#414839"/><stop offset=".96" stop-color="#141b1c"/><stop offset="1" stop-color="#0d1416"/>
+    </radialGradient>
+    <radialGradient id="signal">
+      <stop stop-color="#ffe7b5"/><stop offset=".13" stop-color="#ff9672"/><stop offset=".21" stop-color="#c43b29"/><stop offset="1" stop-color="#a1282000"/>
+    </radialGradient>
+    <pattern id="mesh" width="7" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(16)">
+      <path d="M0 0h7M0 3h7M3 0v6" stroke="#7b9483" stroke-width=".65" opacity=".4"/>
+    </pattern>
+    <pattern id="tiles" width="108" height="69" patternUnits="userSpaceOnUse" patternTransform="skewY(-5)">
+      <path d="M108 0H0V69" stroke="#1e302c" stroke-width="3"/>
+      <path d="M1 67H107V0" stroke="#adc1a4"/>
+    </pattern>
+    <filter id="grain">
+      <feTurbulence type="fractalNoise" baseFrequency=".57" numOctaves="3" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+    <g id="bolt"><circle r="6" fill="#121616"/><path d="m-3-3 6 6" stroke="#827a5c" stroke-width="2"/></g>
+  </defs>
+  <path fill="url(#light)" d="M0 0h780v480H0z"/>
+  <path fill="url(#tiles)" opacity=".48" d="M0 0h780v480H0z"/>
+  <g stroke="#18201e">
+    <path stroke-width="12" d="M-10 74 810 9M-10 92 810 27M246-10 227 500M255-10l-23 516"/>
+    <path stroke-width="5" d="M160-20q165 310 310 78M290-20q-8 112 134 168M810 68q-47 156-214 174M697-10c-20 102 2 153 109 225"/>
+    <path d="M114-80q85 284 305 197M831 161q-85 121-202 84m101-265q-43 147 63 169"/>
+  </g>
+  <path fill="#10181b" opacity=".7" d="m349 111 282-17 63 31-3 279-328 59Z"/>
+  <g transform="translate(494 221) rotate(-5) skewX(-3)">
+    <path d="m143-139 31 11v270l-31 8" fill="#111919"/>
+    <rect x="-144" y="-140" width="288" height="292" rx="10" fill="url(#wood)" stroke="#222622" stroke-width="7"/>
+    <rect x="-135" y="-131" width="270" height="274" rx="4" stroke="#887954" stroke-width="2"/>
+    <use href="#bolt" x="-123" y="-118"/><use href="#bolt" x="123" y="-118"/>
+    <use href="#bolt" x="-123" y="130"/><use href="#bolt" x="123" y="130"/>
+    <circle r="116" fill="#151b17" stroke="#857756" stroke-width="3"/>
+    <circle r="108" fill="url(#cone)" stroke="#3f4233" stroke-width="4"/>
+    <circle r="93" fill="url(#mesh)"/>
+    <circle r="57" fill="#101613" stroke="#3b4033" stroke-width="6"/>
+    <path d="M-48-4Q0-41 48-4 0 30-48-4" fill="#6f3023"/>
+    <path d="M-47-4Q0-25 47-4 0 10-47-4" fill="#db7657"/>
+    <ellipse cy="-6" rx="12" ry="19" fill="#130d0e"/>
+    <circle cy="-5" r="36" fill="url(#signal)"/>
+    <path stroke="#75271e" stroke-width="3" d="m-32 0 5 66 12 21 3 50M10 2l4 45-2 24m27-74-6 35"/>
+    <path stroke="#0f1718" stroke-width="3" d="M-45 330C40 180-81 94-38 35M-80 93q74 94-70 248M72 33q34 66 16 148t11 180"/>
+  </g>
+  <g stroke="#c1c2a4" opacity=".53">
+    <circle cx="494" cy="221" r="174" stroke-dasharray="240 121 65 34"/>
+    <circle cx="494" cy="221" r="183" stroke-dasharray="3 6"/>
+    <circle cx="494" cy="221" r="211" stroke-dasharray="112 298 340 44"/>
+  </g>
+  <path d="M0 0h780v480H0z" filter="url(#grain)" opacity=".3" style="mix-blend-mode:overlay"/>
+</svg>

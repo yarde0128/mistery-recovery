@@ -26,7 +26,7 @@ export function Meter({
       <span style={{ width: `${current}%` }} />
       {predicted > current && (
         <i
-          className={`meter__forecast${predicted >= 75 ? ' meter__forecast--danger' : ''}`}
+          className={`meter__forecast${predicted >= 70 ? ' meter__forecast--danger' : ''}`}
           style={{ left: `${current}%`, width: `${predicted - current}%` }}
           aria-hidden="true"
         />

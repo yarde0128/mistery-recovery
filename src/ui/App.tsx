@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { CARD_LABELS, CARDS, cardDefinition } from '../data/cards'
 import { EVENTS } from '../data/events'
-import { BALANCE_RELIEF, BALANCE_THRESHOLD, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD } from '../data/ghosts'
+import { BALANCE_RELIEF, BALANCE_THRESHOLD, IMBALANCE_PENALTY, IMBALANCE_THRESHOLD, ROPE_BACKLASH, STAGES } from '../data/ghosts'
 import { MAP_DEPTH } from '../engine/map'
 import { seedFromText } from '../engine/rng'
 import { applyRunCommand, createRun, getActiveNode } from '../engine/run'
@@ -19,7 +19,7 @@ import { EndingView, SupplyView } from './RunViews'
 const BRIEFING: readonly { icon: GlyphName; title: string; text: string }[] = [
   { icon: 'eye', title: '探明规律', text: '用观察或鬼眼揭示触发条件，避免引来规律袭击。' },
   { icon: 'seal', title: '以黄金关押', text: '把压制推至满格，再用黄金裹尸袋封存厉鬼。' },
-  { icon: 'warning', title: '警惕复苏', text: '灵异能力会推高复苏值。任一厉鬼达到 100%，行动终止。' },
+  { icon: 'warning', title: '警惕复苏', text: '复苏越高，压制越强。第三层可驾驭第二只厉鬼，借双鬼互制降低复苏。' },
 ]
 
 function randomSeed(): number {
@@ -48,7 +48,7 @@ function Header({ state, openPanel }: { state: RunState | null; openPanel: (pane
 }
 
 function getActiveNodeForHeader(state: RunState | null): string {
-  if (!state) return '档案待命'
+  if (!state) return 'v1.3 · 灵异拼图'
   if (state.phase === 'ending') return state.ending?.won ? '行动已归档' : '行动中断'
   const layer = getActiveNode(state)?.layer ?? Math.min(MAP_DEPTH, state.completed.length + 1)
   return `第 ${String(layer).padStart(2, '0')} 层 / ${String(MAP_DEPTH).padStart(2, '0')}`
@@ -77,7 +77,7 @@ function Intro({ onStart }: { onStart: (seed: number) => void }) {
         <div className="scene-caption"><span>调查地点</span><strong>七中旧校舍</strong></div>
       </section>
       <section className="briefing" aria-labelledby="briefing-title">
-        <h2 id="briefing-title">行动须知</h2>
+        <h2 id="briefing-title">行动须知 <small>灵异拼图 · 十层调查</small></h2>
         <div className="briefing-grid">
           {BRIEFING.map(item => (
             <article key={item.title} className={`brief-item brief-item--${item.icon}`}>
@@ -117,8 +117,13 @@ function RulesModal({ onClose }: { onClose: () => void }) {
         <div><dt>压制与关押</dt><dd>压制满格时，厉鬼跳过常规袭击。此时打出黄金裹尸袋完成关押。</dd></div>
         <div><dt>防御顺序</dt><dd>八音盒和替死草人先接管适用的袭击。随后依序结算鬼域、红鬼烛和常规防御。替死娃娃与鬼瓷保护致命伤。鬼域每回合末衰减 1 层。</dd></div>
         <div><dt>厉鬼复苏</dt><dd>复苏跨战斗保留。任一厉鬼达到 100% 即失败。双鬼差值不超过 {BALANCE_THRESHOLD}% 时各减 {BALANCE_RELIEF}%，差值达到 {IMBALANCE_THRESHOLD}% 时较高者加 {IMBALANCE_PENALTY}%。</dd></div>
+        <div><dt>灵异拼图</dt><dd>第三层选择灵异拼图，可驾驭第二只厉鬼。同一回合各打出一张双方的灵异牌，触发一次组合效果，顺序不限。鬼影额外压制 4 点，鬼手获得 1 层封锁，鬼绳积攒 6 点束缚。选择独行则每回合首张道具额外压制 6 点。</dd></div>
+        <div><dt>封锁与束缚</dt><dd>每层封锁抵消一次规律效果，可跨回合保留。出牌触发的规律先于牌面效果结算。束缚在回合末、常规袭击前转为等量压制。若此时防御和鬼域均为零，鬼绳复苏 +{ROPE_BACKLASH}%。提前收紧可避免反噬。</dd></div>
+        <div><dt>复苏阶段</dt><dd>灵异牌支付复苏代价后，按对应厉鬼当前阶段结算。复苏下降会降阶。</dd>
+          {STAGES.map(stage => <dd className="stage-row" key={stage.min}><b>{stage.min}% · {stage.name}</b><span>{stage.note}</span></dd>)}
+        </div>
         <div><dt>快捷键</dt><dd>1–9 出牌，E 或空格结束回合，D 打开或关闭牌组，L 折叠或展开日志，Esc 关闭弹窗。</dd></div>
-        <div><dt>路线与遗物</dt><dd>沿路线连线前进，精英战会掉落遗物。聚焦或悬停遗物可查看能力和代价。安全屋可选休整、镇定或升级一张牌。</dd></div>
+        <div><dt>路线与遗物</dt><dd>沿路线连线前进，精英战会掉落遗物。聚焦或悬停遗物可查看能力和代价。第八层黄金库房可移除侵蚀、精简牌组和购买遗物。安全屋可选休整、镇定或升级一张牌。</dd></div>
       </dl>
     </Modal>
   )

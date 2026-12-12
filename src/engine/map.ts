@@ -4,7 +4,7 @@ import type { EnemyId, MapNode, MapNodeContent, RunMap, RunState } from './types
 
 type NodePlan = MapNodeContent & Pick<MapNode, 'id' | 'name' | 'subtitle'>
 
-export const MAP_DEPTH = 8
+export const MAP_DEPTH = 10
 
 export function generateMap(seed: number): RunMap {
   let rng = seed ^ 0x7f4a7c15
@@ -28,7 +28,7 @@ export function generateMap(seed: number): RunMap {
     ],
     [
       encounter('elite-3', elites[0] === 'painting' ? '无名画室' : '断影工坊', elites[0]!, 'elite'),
-      { id: 'shadow', kind: 'event', event: 'shadow', name: '无头鬼影', subtitle: '驾驭抉择' },
+      { id: 'shadow', kind: 'event', event: 'shadow', name: '灵异拼图', subtitle: '驾驭或独行' },
     ],
     [
       { id: 'bus', kind: 'event', event: 'bus', name: '灵异公交车', subtitle: '熄火事件' },
@@ -42,6 +42,8 @@ export function generateMap(seed: number): RunMap {
       { id: 'post', kind: 'event', event: 'post', name: '鬼邮局', subtitle: '送信事件' },
       { id: 'night-market', kind: 'shop', supply: 'cache', name: '灵异交易点', subtitle: '黄金交易' },
     ],
+    [encounter('radio', '旧广播室', 'echo')],
+    [{ id: 'vault', kind: 'shop', supply: 'cache', name: '黄金库房', subtitle: '遗物与精简' }],
     [{ id: 'station', kind: 'supply', supply: 'station', name: '战前安全屋', subtitle: '最后整备' }],
     [encounter('gate', '终局封锁区', boss)],
   ]
@@ -61,7 +63,7 @@ export function generateMap(seed: number): RunMap {
       const unbranched = layer.length < 2 || nextLayer.length < 2
       if (unbranched) return layer.map(node => ({ ...node, next: nextLayer.map(next => next.id) }))
 
-      // Straight links carry each lane. The second-layer cross keeps the shadow event accessible.
+      // Straight links carry each lane. The second-layer cross keeps the partner choice accessible.
       const shadowLane = nextLayer.findIndex(node => node.id === 'shadow')
       const crossingLane = shadowLane >= 0 ? 1 - shadowLane : Math.floor(roll() * 2)
       return layer.map((node, lane) => ({
